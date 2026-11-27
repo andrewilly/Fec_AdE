@@ -17,21 +17,6 @@ jobs:
         python-version: ["3.12"]
       fail-fast: false
 
-    env:
-      PYINSTALLER_ARGS: >-
-        --onedir
-        --noconfirm
-        --clean
-        --add-data "app;app"
-        --collect-submodules app
-        --collect-submodules commands
-        --hidden-import lxml.etree
-        --hidden-import lxml._elementpath
-        --hidden-import cryptography
-        --hidden-import asn1crypto.cms
-        --hidden-import sqlalchemy
-        --hidden-import openpyxl
-
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -49,26 +34,60 @@ jobs:
           pip install -r requirements.txt pyinstaller
 
       - name: Build menu.exe
-        run: pyinstaller $env:PYINSTALLER_ARGS --name menu menu.py
         shell: pwsh
+        run: |
+          $pyi = @(
+            '--onedir',
+            '--noconfirm',
+            '--clean',
+            '--name', 'menu',
+            '--add-data', 'app;app',
+            '--collect-submodules', 'app',
+            '--collect-submodules', 'commands',
+            '--hidden-import', 'lxml.etree',
+            '--hidden-import', 'lxml._elementpath',
+            '--hidden-import', 'cryptography',
+            '--hidden-import', 'asn1crypto.cms',
+            '--hidden-import', 'sqlalchemy',
+            '--hidden-import', 'openpyxl'
+          )
+          pyinstaller @pyi menu.py
+          if ($LASTEXITCODE -ne 0) { throw "Build di menu.exe fallita" }
 
       - name: Build cli.exe
-        run: pyinstaller $env:PYINSTALLER_ARGS --name cli cli.py
         shell: pwsh
+        run: |
+          $pyi = @(
+            '--onedir',
+            '--noconfirm',
+            '--clean',
+            '--name', 'cli',
+            '--add-data', 'app;app',
+            '--collect-submodules', 'app',
+            '--collect-submodules', 'commands',
+            '--hidden-import', 'lxml.etree',
+            '--hidden-import', 'lxml._elementpath',
+            '--hidden-import', 'cryptography',
+            '--hidden-import', 'asn1crypto.cms',
+            '--hidden-import', 'sqlalchemy',
+            '--hidden-import', 'openpyxl'
+          )
+          pyinstaller @pyi cli.py
+          if ($LASTEXITCODE -ne 0) { throw "Build di cli.exe fallita" }
 
       - name: Verifica gli eseguibili
-        run: |
-          if (-not (Test-Path dist\menu\menu.exe)) { throw "menu.exe mancante" }
-          if (-not (Test-Path dist\cli\cli.exe)) { throw "cli.exe mancante" }
-          .\dist\cli\cli.exe --help | Out-String | Write-Host
-          if ($LASTEXITCODE -ne 0) { throw "cli.exe --help è terminato con errore" }
         shell: pwsh
+        run: |
+          if (-not (Test-Path 'dist\menu\menu.exe')) { throw 'menu.exe mancante' }
+          if (-not (Test-Path 'dist\cli\cli.exe')) { throw 'cli.exe mancante' }
+          & .\dist\cli\cli.exe --help
+          if ($LASTEXITCODE -ne 0) { throw 'cli.exe --help terminato con errore' }
 
       - name: Crea gli archivi
+        shell: pwsh
         run: |
           Compress-Archive -Path dist\menu\* -DestinationPath dist\Fec_AdE_menu_windows.zip -Force
           Compress-Archive -Path dist\cli\* -DestinationPath dist\Fec_AdE_cli_windows.zip -Force
-        shell: pwsh
 
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
