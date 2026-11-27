@@ -40,8 +40,10 @@ ragioni_sociali.json
 debug_login_error.html
 download_failures_*.json
 
-# === DIRECTORY ESTERNE ===
+# === DIRECTORY ESTERNE / ARTEFATTI LOCALI ===
 Modelli/
+_libs/
+.codewhale/
 
 # === IDE / SISTEMA ===
 .DS_Store
