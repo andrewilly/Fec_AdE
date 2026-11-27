@@ -33,6 +33,9 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt pyinstaller
 
+      - name: Verifica che i moduli si importino
+        run: python -m pytest tests/test_imports.py -q
+
       - name: Build standalone (onefile)
         shell: pwsh
         run: |

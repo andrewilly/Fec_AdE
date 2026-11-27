@@ -15,12 +15,19 @@ Utilizzo (da main.py o menu.py):
     success = run_pipeline(cfg, logger_func)
 """
 
+from __future__ import annotations
+
 import json
 import os
 import shutil
 from datetime import datetime
-from typing import Callable, Dict, List, Optional, Tuple
+from typing import TYPE_CHECKING, Callable, Dict, List, Optional, Tuple
+
 from app.engine import FEScraperEngine, unix_ms
+
+if TYPE_CHECKING:  # solo per i controlli di tipo, nessun import a runtime
+    from app.output_manager import OutputManager
+
 from app import corrispettivi_engine
 from app import transfrontaliere_engine
 
