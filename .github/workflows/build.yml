@@ -49,9 +49,9 @@ jobs:
             '--hidden-import', 'sqlalchemy',
             '--hidden-import', 'openpyxl'
           )
-          foreach ($script in @('menu', 'cli')) {
-            pyinstaller @common --onefile --name $script --workpath "build\onefile-$script" $script.py
-            if ($LASTEXITCODE -ne 0) { throw "Build onefile di $script fallita" }
+          foreach ($name in @('menu', 'cli')) {
+            pyinstaller @common --onefile --name $name --workpath "build\onefile-$name" "${name}.py"
+            if ($LASTEXITCODE -ne 0) { throw "Build onefile di $name fallita" }
           }
 
       - name: Build cartella (onedir)
@@ -70,9 +70,9 @@ jobs:
             '--hidden-import', 'sqlalchemy',
             '--hidden-import', 'openpyxl'
           )
-          foreach ($script in @('menu', 'cli')) {
-            pyinstaller @common --onedir --name $script --workpath "build\onedir-$script" $script.py
-            if ($LASTEXITCODE -ne 0) { throw "Build onedir di $script fallita" }
+          foreach ($name in @('menu', 'cli')) {
+            pyinstaller @common --onedir --name $name --workpath "build\onedir-$name" "${name}.py"
+            if ($LASTEXITCODE -ne 0) { throw "Build onedir di $name fallita" }
           }
 
       - name: Verifica gli eseguibili
