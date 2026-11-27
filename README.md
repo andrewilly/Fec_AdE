@@ -67,9 +67,16 @@ Partita IVA, Data rilevazione, Annullati, Resi, Imponibile Giornata,
 Imposta giornata, Aliquota 4%, Aliquota 5%, Aliquota 10%,
 Aliquota 22%, Esente.
 
-Per i record con aliquota mista (es. 22% + Esente) viene applicato
-un algoritmo euristico che scompone l'importo totale in base alle
-aliquote standard.
+Per i record con aliquota mista (es. 22% + Esente) il programma richiede
+al portale il dettaglio puntuale del corrispettivo, che riporta la
+ripartizione reale per aliquota IVA. Se il dettaglio non è disponibile,
+l'importo viene scomposto con un algoritmo euristico sulle aliquote
+standard (4, 5, 10, 22).
+
+Sono gestite le tipologie RT (registratori telematici), DA (distributori
+automatici), CA (carburanti), MC e RC (ricevute commerciali). Il periodo
+richiesto viene suddiviso automaticamente in finestre di 90 giorni, il
+limite accettato dal portale.
 
 ---
 

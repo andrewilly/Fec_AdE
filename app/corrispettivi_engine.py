@@ -1,9 +1,8 @@
 import csv
 import os
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-from app.engine import get_date_chunks
 from app.security import get_ca_bundle
 
 TIPI_ELENCO = ["RT", "DA", "MC", "CA"]
@@ -234,160 +233,169 @@ def _extract_fields(record: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
-def _identifica_problematici(
-    all_records: List[Dict[str, Any]],
-    raw_records: List[Dict[str, Any]],
-    logger,
-) -> set:
-    """Individua i record con ripartizione IVA non-standard.
+_DETTAGLIO_PATH = {
+    "RT": "dettaglio/RT",
+    "DA": "dettaglio/DA",
+    "CA": "dettagliocarburanti/CA",
+    "RC": "rc/dettaglio/",
+}
 
-    Confronta il rapporto imposta/imponibile con le aliquote standard
-    (4, 5, 10, 22) con tolleranza 0.1%. I record che non matchano
-    ESATTAMENTE una standard hanno probabilmente aliquote miste e
-    necessitano fallback browser.
 
-    Returns:
-        Set di idInvio (int) che necessitano fallback.
+def _righe_dettaglio(data: Any) -> List[Dict[str, Any]]:
+    """Normalizza le righe di dettaglio dei vari tipi nel formato interno.
+
+    Formato interno: {"aliquotaIva", "imponibile", "imposta", "natura"}.
     """
-    import json as _j
-    problematici_ids: set = set()
-    log_records: List[Dict] = []
-    for raw, ext in zip(raw_records, all_records):
-        imponibile = ext.get("imponibile", 0) or 0
-        imposta = ext.get("imposta", 0) or 0
-        id_invio = raw.get("idInvio")
-        if id_invio and imponibile and imposta:
-            ratio = imposta / imponibile * 100
-            match_std = any(abs(ratio - std) < 0.1 for std in (4, 5, 10, 22))
-            if not match_std:
-                problematici_ids.add(int(id_invio) if str(id_invio).isdigit() else id_invio)
-                log_records.append({
-                    "idInvio": id_invio,
-                    "ratio": round(ratio, 2),
-                    "imponibile": raw.get("importoParzialeTotale"),
-                    "imposta": raw.get("impostaTotale"),
-                })
-    if log_records:
-        p = "/tmp/corrispettivi_problematici.json"
-        try:
-            with open(p, "w", encoding="utf-8") as f:
-                _j.dump(log_records, f, ensure_ascii=False, indent=2, default=str)
-        except Exception:
-            pass
-        logger(f"⚠️ {len(log_records)} record con rate atipica → fallback browser. File: {p}")
-    return problematici_ids
+    if not isinstance(data, dict):
+        return []
+    candidati: List[Any] = []
+    for chiave in ("datiContabiliRT_MC", "datiContabili_AC", "lista"):
+        valore = data.get(chiave)
+        if isinstance(valore, list):
+            candidati = valore
+            break
+    if not candidati:
+        blocco_da = data.get("datiContabiliDA")
+        if isinstance(blocco_da, dict) and isinstance(blocco_da.get("lista"), list):
+            candidati = blocco_da["lista"]
+
+    out: List[Dict[str, Any]] = []
+    for riga in candidati:
+        if not isinstance(riga, dict):
+            continue
+        aliquota = riga.get("aliquota")
+        if aliquota is None:
+            aliquota = riga.get("aliquotaIva")
+        out.append({
+            "aliquotaIva": aliquota,
+            "imponibile": riga.get("imponibile"),
+            "imposta": riga.get("imposta"),
+            "natura": riga.get("natura") or "",
+        })
+    return out
 
 
-def _fetch_dettaglio(
+def _fetch_dettaglio_aliquote(
+    session,
+    headers_cons: Dict[str, str],
+    tipo: str,
+    id_invio: str,
+    unix_ms_func: Callable[[], str],
+    logger,
+) -> Optional[List[Dict[str, Any]]]:
+    """Scarica il dettaglio per aliquota di un singolo corrispettivo.
+
+    L'identificativo va concatenato al tipo, senza separatore:
+        /corrispettivi/dettaglio/RT{id}
+        /corrispettivi/dettaglio/DA{id}
+        /corrispettivi/dettagliocarburanti/CA{id}
+        /corrispettivi/rc/dettaglio/{id}     (con separatore)
+
+    Restituisce la lista di righe normalizzate, oppure None.
+    """
+    percorso = _DETTAGLIO_PATH.get(tipo)
+    if not percorso:
+        return None
+    base = "https://ivaservizi.agenziaentrate.gov.it/cons/cons-services/rs"
+    url = f"{base}/corrispettivi/{percorso}{id_invio}?v={unix_ms_func()}"
+    try:
+        r = session.get(url, headers=headers_cons, timeout=20, verify=get_ca_bundle())
+    except Exception as e:
+        logger(f"   dettaglio {tipo} {id_invio}: errore rete — {e}")
+        return None
+    if r.status_code != 200:
+        logger(f"   dettaglio {tipo} {id_invio}: HTTP {r.status_code}")
+        return None
+    try:
+        data = r.json()
+    except Exception:
+        logger(f"   dettaglio {tipo} {id_invio}: risposta non JSON")
+        return None
+    righe = _righe_dettaglio(data)
+    if not righe:
+        messaggio = ""
+        if isinstance(data, dict):
+            messaggi = data.get("messages") or []
+            if messaggi and isinstance(messaggi[0], dict):
+                messaggio = str(messaggi[0].get("message", ""))[:60]
+        logger(f"   dettaglio {tipo} {id_invio}: nessuna riga {messaggio}".rstrip())
+        return None
+    return righe
+
+
+def _map_dettaglio_righe(righe: List[Dict[str, Any]]) -> Dict[str, Optional[float]]:
+    """Mappa le righe reali di dettaglio nelle colonne 4/5/10/22/Esente."""
+    out: Dict[str, Optional[float]] = {"4": None, "5": None, "10": None, "22": None, "ESENTE": None}
+    for riga in righe:
+        aliquota = parse_amount(riga.get("aliquotaIva"))
+        imponibile = parse_amount(riga.get("imponibile")) or 0.0
+        imposta = parse_amount(riga.get("imposta")) or 0.0
+        natura = str(riga.get("natura") or "").strip()
+        if aliquota is None:
+            aliquota = 0.0
+        if aliquota < 0.005:
+            # aliquota zero = operazione esente / non imponibile
+            out["ESENTE"] = round((out["ESENTE"] or 0.0) + imponibile, 2)
+            continue
+        chiave = str(int(round(aliquota)))
+        if chiave not in out:
+            # aliquota fuori standard: attribuisce alla più vicina
+            chiave = str(min(_STANDARD_ALIQUOTE, key=lambda s: abs(s - aliquota)))
+        out[chiave] = round((out[chiave] or 0.0) + imponibile + imposta, 2)
+    return out
+
+
+def _fetch_rc_elenco(
     session,
     headers_cons: Dict[str, str],
     dal_r: str,
     al_r: str,
     piva: str,
-    tipo: str,
     unix_ms_func: Callable[[], str],
     logger,
-) -> Optional[List[Dict[str, Any]]]:
-    """Tenta di recuperare l'elenco corrispettivi con dettaglio IVA.
+) -> List[Dict[str, Any]]:
+    """Elenco delle ricevute commerciali (tipo RC).
 
-    Prova piu' pattern URL. Il pattern funzionante viene cachato
-    (solo l'indice, non la stringa completa — cosi' le date vengono
-    ricostruite correttamente ad ogni chunk).
+    Endpoint dedicato: /corrispettivi/rc/ricerca/dal/{d}/al/{a}/piva/{p}
     """
     base = "https://ivaservizi.agenziaentrate.gov.it/cons/cons-services/rs"
+    url = (
+        f"{base}/corrispettivi/rc/ricerca/dal/{dal_r}/al/{al_r}/piva/{piva}"
+        f"?v={unix_ms_func()}"
+    )
+    try:
+        r = session.get(url, headers=headers_cons, timeout=20, verify=get_ca_bundle())
+    except Exception as e:
+        logger(f"Corrispettivi [RC]: errore rete — {e}")
+        return []
+    if r.status_code != 200:
+        logger(f"Corrispettivi [RC]: HTTP {r.status_code}")
+        return []
+    try:
+        data = r.json()
+    except Exception:
+        logger("Corrispettivi [RC]: risposta non JSON")
+        return []
+    righe = data.get("elenco") if isinstance(data, dict) else None
+    if not isinstance(righe, list):
+        return []
 
-    # I pattern sono TEMPLATE con i placeholder {dal} e {al}.
-    # La prima volta vengono costruiti, poi riusiamo l'indice del pattern vincente.
-    if not hasattr(_fetch_dettaglio, "_working_idx"):
-        _fetch_dettaglio._working_idx = None
-
-    # Ricostruisci le URL con le date attuali
-    date_params = f"dal/{dal_r}/al/{al_r}/piva/{piva}/tipoCorrispettivo/{tipo}"
-    pattern_urls = [
-        f"{base}/corrispettivi/dettaglio/{date_params}",
-        f"{base}/corrispettivi/sintesi/elenco/{date_params}?dettaglio=true",
-        f"{base}/corrispettivi/elenco/{date_params}",
-        f"{base}/corrispettivi/riepilogo/{date_params}",
-        f"{base}/corrispettivi/aliquote/{date_params}",
-    ]
-
-    if _fetch_dettaglio._working_idx is not None:
-        patterns_to_try = [pattern_urls[_fetch_dettaglio._working_idx]]
-    else:
-        patterns_to_try = pattern_urls
-
-    for idx, url in enumerate(patterns_to_try):
-        url = f"{url}&v={unix_ms_func()}" if "?" in url else f"{url}?v={unix_ms_func()}"
-        try:
-            r = session.get(url, headers=headers_cons, timeout=15, verify=get_ca_bundle())
-            if r.status_code == 200:
-                data = r.json()
-                rows = data.get("corrispettivi", []) if isinstance(data, dict) else data
-                # DEBUG: salva risposta COMPLETA per ogni chunk
-                import json as _j
-                dp = f"/tmp/corrispettivi_full_response_{dal_r}_{al_r}.json"
-                with open(dp, "w", encoding="utf-8") as _f:
-                    _j.dump(data, _f, ensure_ascii=False, indent=2, default=str)
-                logger(f"DEBUG: risposta completa salvata in {dp}")
-                if rows and isinstance(rows, list) and len(rows) > 0:
-                    if _fetch_dettaglio._working_idx is None:
-                        _fetch_dettaglio._working_idx = idx
-                        logger(f"Dettaglio: pattern {idx} funzionante! ({len(rows)} record)")
-                    return rows
-                # Lista vuota → fallback all'endpoint standard
-                logger(f"Dettaglio pattern {idx}: HTTP 200 ma 0 record.")
-            else:
-                logger(f"Dettaglio pattern {idx}: HTTP {r.status_code}")
-        except Exception as e:
-            logger(f"Dettaglio pattern {idx}: errore — {e}")
+    out: List[Dict[str, Any]] = []
+    for riga in righe:
+        if not isinstance(riga, dict):
             continue
-    return None
-
-
-def _fetch_dettaglio_record(
-    session,
-    headers_cons: Dict[str, str],
-    id_invio: str,
-    unix_ms_func: Callable[[], str],
-    logger,
-) -> Optional[Dict[str, Any]]:
-    """Recupera il dettaglio righe per singolo corrispettivo (idInvio).
-
-    Il portale mostra righe con Aliquota IVA, Imponibile, Imposta per
-    ogni linea. L'endpoint dovrebbe restituire un array 'linee'/'righe'
-    con la ripartizione per aliquota.
-    """
-    rs_base = "https://ivaservizi.agenziaentrate.gov.it/cons/cons-services/rs"
-    brs_base = "https://ivaservizi.agenziaentrate.gov.it/cons/cons-services/brs"
-    patterns = [
-        # BRS (B2B REST - endpoint per dettaglio per-aliquota)
-        f"{brs_base}/corrispettivi/{id_invio}",
-        f"{brs_base}/corrispettivi/dettaglio/{id_invio}",
-        f"{brs_base}/corrispettivi/sintesi/dettaglio/{id_invio}",
-        # RS (standard REST)
-        f"{rs_base}/corrispettivi/{id_invio}",
-        f"{rs_base}/corrispettivi/sintesi/righe/{id_invio}",
-        f"{rs_base}/corrispettivi/linee/{id_invio}",
-    ]
-    for i, url_template in enumerate(patterns):
-        url = f"{url_template}?v={unix_ms_func()}"
-        try:
-            r = session.get(url, headers=headers_cons, timeout=15, verify=get_ca_bundle())
-            if r.status_code == 200:
-                data = r.json()
-                logger(f"   Dettaglio record {id_invio}: pattern {i} OK")
-                if not hasattr(_fetch_dettaglio_record, "_debug_saved"):
-                    import json as _j
-                    dp = "/tmp/corrispettivi_dettaglio_record_by_id.json"
-                    with open(dp, "w", encoding="utf-8") as _f:
-                        _j.dump(data, _f, ensure_ascii=False, indent=2, default=str)
-                    logger(f"   DEBUG: dettaglio record salvato in {dp}")
-                    _fetch_dettaglio_record._debug_saved = True
-                return data if isinstance(data, dict) else None
-        except Exception:
+        id_invio = riga.get("idUnivoco") or riga.get("idInvio")
+        if not id_invio:
             continue
-
-    return None
+        out.append({
+            "idInvio": id_invio,
+            "matricolaDispositivo": riga.get("matricolaDispositivo", ""),
+            "timeRilevazione": riga.get("timeRilevazione", ""),
+            "importoParzialeTotale": riga.get("importoTotaleImponibile"),
+            "impostaTotale": riga.get("importoTotaleImposta"),
+        })
+    logger(f"Corrispettivi [RC]: {len(out)} record trovati")
+    return out
 
 
 def fetch_elenco(
@@ -402,16 +410,18 @@ def fetch_elenco(
     pin: str = "",
     password: str = "",
 ) -> Tuple[List[Dict[str, Any]], Dict[int, Dict[str, Any]], List[Dict[str, Any]]]:
-    """Scarica i corrispettivi dall'API e identifica quelli atipici.
+    """Scarica i corrispettivi del periodo e ne ricostruisce le aliquote.
+
+    Per ogni tipologia (RT, DA, MC, CA e RC) legge l'elenco dal portale e,
+    per i record la cui aliquota non è deducibile con certezza dai totali,
+    richiede il dettaglio puntuale che riporta la ripartizione reale per
+    aliquota IVA.
 
     Returns:
-        (records, id_atipici, raw_records_flat) dove:
-        - records: lista record estratti
-        - id_atipici: dict {idInvio: record_estratto} da aggiornare via browser
-        - raw_records_flat: lista record raw (per debug)
+        (records, id_atipici, raw_records) dove `id_atipici` contiene i
+        record rimasti senza dettaglio, da trattare con l'euristica.
     """
     base = "https://ivaservizi.agenziaentrate.gov.it/cons/cons-services/rs"
-    brs_base = "https://ivaservizi.agenziaentrate.gov.it/cons/cons-services/brs"
     dal_r = date_to_rest(dal)
     al_r = date_to_rest(al)
 
@@ -421,7 +431,7 @@ def fetch_elenco(
     r = session.get(sintesi_url, headers=headers_cons, verify=get_ca_bundle())
     if r.status_code != 200:
         logger(f"Corrispettivi: sintesi non disponibile (HTTP {r.status_code})")
-        return []
+        return [], {}, []
 
     sintesi = r.json()
     totale_invii = int(sintesi.get("registratoriInvii", 0) or 0)
@@ -431,30 +441,10 @@ def fetch_elenco(
     all_raw: List[Dict[str, Any]] = []
     id_atipici: Dict[int, Dict[str, Any]] = {}
 
-    for tipo in TIPI_ELENCO:
-        # Prova PRIMA l'endpoint BRS (B2B REST Service)
-        # che restituisce i record PER-ALIQUOTA (non aggregati)
-        brs_url = (
-            f"{brs_base}/corrispettivi/elenco"
-            f"/dal/{dal_r}/al/{al_r}/piva/{piva}/tipoCorrispettivo/{tipo}"
-            f"?v={unix_ms_func()}"
-        )
-        r = session.get(brs_url, headers=headers_cons, verify=get_ca_bundle())
-        if r.status_code == 200:
-            data = r.json()
-            rows = data.get("corrispettivi", data if isinstance(data, list) else [])
-            if rows:
-                logger(f"Corrispettivi [{tipo}]: {len(rows)} record (BRS per-aliquota)")
-                msgs = []
-                # Salva per debug
-                import json as _j
-                with open(f"/tmp/corrispettivi_brs_{tipo}.json", "w", encoding="utf-8") as _f:
-                    _j.dump(data, _f, ensure_ascii=False, indent=2, default=str)
-            else:
-                logger(f"Corrispettivi [{tipo}]: BRS HTTP 200 ma 0 record")
-                continue
+    for tipo in list(TIPI_ELENCO) + ["RC"]:
+        if tipo == "RC":
+            rows = _fetch_rc_elenco(session, headers_cons, dal_r, al_r, piva, unix_ms_func, logger)
         else:
-            # Fallback: endpoint RS (standard - dati aggregati)
             url = (
                 f"{base}/corrispettivi/sintesi/elenco"
                 f"/dal/{dal_r}/al/{al_r}/piva/{piva}/tipoCorrispettivo/{tipo}"
@@ -466,38 +456,77 @@ def fetch_elenco(
                 continue
             data = r.json()
             rows = data.get("corrispettivi", [])
-            msgs = data.get("messages", [])
-        has_error = any(m.get("severity") == "ERROR" for m in msgs)
+            messaggi = data.get("messages", []) or []
+            if any(m.get("severity") == "ERROR" for m in messaggi):
+                dettaglio_err = "; ".join(
+                    m.get("message", "") for m in messaggi if m.get("severity") == "ERROR"
+                )
+                logger(f"Corrispettivi [{tipo}]: errore API — {dettaglio_err}")
+                continue
 
-        if has_error:
-            err_msg = "; ".join(m.get("message", "") for m in msgs if m.get("severity") == "ERROR")
-            logger(f"Corrispettivi [{tipo}]: errore API — {err_msg}")
+        if not rows:
+            if tipo != "RC":
+                logger(f"Corrispettivi [{tipo}]: 0 record — documenti non trovati")
             continue
 
-        if rows:
-            logger(f"Corrispettivi [{tipo}]: {len(rows)} record trovati")
-            raw_records = rows.copy()
-            chunk_extracted: List[Dict[str, Any]] = []
-            for rec in rows:
-                ext = _extract_fields(rec)
-                ext["tipo_corrispettivo"] = tipo
-                chunk_extracted.append(ext)
+        logger(f"Corrispettivi [{tipo}]: {len(rows)} record trovati")
 
-            # Identifica atipici e raccoglili nel dict globale
-            chunk_atipici = _identifica_problematici(chunk_extracted, raw_records, logger)
-            for i, extracted in enumerate(chunk_extracted):
-                idr = raw_records[i].get("idInvio") if i < len(raw_records) else None
-                try:
-                    idn = int(str(idr)) if idr is not None else None
-                except (ValueError, TypeError):
-                    idn = idr
-                if idn and idn in chunk_atipici:
-                    id_atipici[idn] = extracted
+        estratti: List[Dict[str, Any]] = []
+        for rec in rows:
+            ext = _extract_fields(rec)
+            ext["tipo_corrispettivo"] = tipo
+            ext["dettaglio_reale"] = False
+            estratti.append(ext)
 
-            all_records.extend(chunk_extracted)
-            all_raw.extend(raw_records)
+        # Dettaglio puntuale: solo per i record il cui tasso non è univoco
+        arricchiti = 0
+        for i, ext in enumerate(estratti):
+            id_invio = rows[i].get("idInvio")
+            if not id_invio:
+                continue
+            aliquota_certa = _compute_aliquota(
+                ext.get("imponibile") or 0.0, ext.get("imposta") or 0.0
+            )
+            if aliquota_certa is not None:
+                continue
+            righe = _fetch_dettaglio_aliquote(
+                session, headers_cons, tipo, str(id_invio), unix_ms_func, logger
+            )
+            if not righe:
+                continue
+            mappa = _map_dettaglio_righe(righe)
+            ext["ali_4"] = mappa["4"]
+            ext["ali_5"] = mappa["5"]
+            ext["ali_10"] = mappa["10"]
+            ext["ali_22"] = mappa["22"]
+            ext["esente"] = mappa["ESENTE"]
+            ext["dettaglio_reale"] = True
+            arricchiti += 1
 
-    logger(f"Corrispettivi: {len(all_records)} record totali, {len(id_atipici)} atipici")
+        if arricchiti:
+            logger(f"Corrispettivi [{tipo}]: dettaglio reale su {arricchiti} record")
+
+        # Record rimasti senza dettaglio e con tasso non univoco
+        for i, ext in enumerate(estratti):
+            if ext.get("dettaglio_reale"):
+                continue
+            if _compute_aliquota(ext.get("imponibile") or 0.0, ext.get("imposta") or 0.0) is not None:
+                continue
+            id_invio = rows[i].get("idInvio")
+            try:
+                chiave = int(str(id_invio))
+            except (TypeError, ValueError):
+                chiave = None
+            if chiave:
+                id_atipici[chiave] = ext
+
+        all_records.extend(estratti)
+        all_raw.extend(rows)
+
+    logger(
+        f"Corrispettivi: {len(all_records)} record totali, "
+        f"{len(id_atipici)} senza dettaglio (euristica)"
+    )
     return all_records, id_atipici, all_raw
 
 
@@ -752,6 +781,36 @@ def export_xlsx(
     return path
 
 
+def _finestre_90(dal: str, al: str) -> List[Tuple[str, str]]:
+    """Suddivide il periodo in finestre di 90 giorni.
+
+    Il portale rifiuta intervalli più lunghi con "Range di date errato.".
+    """
+    inizio = datetime.strptime(dal, "%d/%m/%Y")
+    fine = datetime.strptime(al, "%d/%m/%Y")
+    if fine < inizio:
+        return []
+    out: List[Tuple[str, str]] = []
+    corrente = inizio
+    while corrente <= fine:
+        limite = corrente + timedelta(days=89)
+        if limite > fine:
+            limite = fine
+        out.append((corrente.strftime("%d/%m/%Y"), limite.strftime("%d/%m/%Y")))
+        corrente = limite + timedelta(days=1)
+    return out
+
+
+def _prepara_cons(session, headers_cons: Dict[str, str], logger) -> None:
+    """Apre la home del servizio di consultazione (best effort)."""
+    url = "https://ivaservizi.agenziaentrate.gov.it/portale/web/guest"
+    try:
+        r = session.get(url, headers=headers_cons, timeout=15, verify=get_ca_bundle())
+        logger(f"Corrispettivi: prepara consultazione HTTP {r.status_code}")
+    except Exception as e:
+        logger(f"Corrispettivi: prepara consultazione non riuscita — {e}")
+
+
 def run(
     session,
     headers_cons: Dict[str, str],
@@ -773,7 +832,9 @@ def run(
 
     logger(f"\nCorretta avvio download corrispettivi [{dal} → {al}]...")
 
-    chunks = get_date_chunks(dal, al)
+    _prepara_cons(session, headers_cons, logger)
+    chunks = _finestre_90(dal, al)
+    logger(f"Corrispettivi: {len(chunks)} finestre da 90 giorni")
     all_records: List[Dict[str, Any]] = []
     all_atipici: Dict[int, Dict[str, Any]] = {}
 
@@ -788,10 +849,11 @@ def run(
         except Exception as e:
             logger(f"Corrispettivi chunk [{d_dal} → {d_al}]: errore — {e}")
 
-    # Nota: gli atipici sono già gestiti da _extract_fields con _scomponi_atipico.
-    # Il browser fallback è stato rimosso in favore dell'euristico.
     if all_atipici:
-        logger(f"Note: {len(all_atipici)} record atipici risolti via euristico")
+        logger(
+            f"Corrispettivi: {len(all_atipici)} record senza dettaglio, "
+            f"aliquote ricostruite con euristica"
+        )
 
     if not all_records:
         logger("Corrispettivi: nessun record da salvare.")
