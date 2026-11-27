@@ -8,11 +8,6 @@ on:
   pull_request:
     branches: [main]
   workflow_dispatch:
-    inputs:
-      compile_cli:
-        description: "Compila anche cli.py (oltre a menu.py)"
-        type: boolean
-        default: true
 
 jobs:
   build:
@@ -21,6 +16,21 @@ jobs:
       matrix:
         python-version: ["3.12"]
       fail-fast: false
+
+    env:
+      PYINSTALLER_ARGS: >-
+        --onedir
+        --noconfirm
+        --clean
+        --add-data "app;app"
+        --collect-submodules app
+        --collect-submodules commands
+        --hidden-import lxml.etree
+        --hidden-import lxml._elementpath
+        --hidden-import cryptography
+        --hidden-import asn1crypto.cms
+        --hidden-import sqlalchemy
+        --hidden-import openpyxl
 
     steps:
       - name: Checkout repository
@@ -33,130 +43,62 @@ jobs:
           cache: pip
           cache-dependency-path: requirements.txt
 
-      - name: Install system dependencies
-        run: |
-          choco install openssl -y --no-progress
-        shell: powershell
-
-      - name: Install Python dependencies
+      - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install -r requirements.txt
-          pip install pyinstaller
+          pip install -r requirements.txt pyinstaller
 
-      - name: Compile menu.py → menu.exe
-        run: |
-          pyinstaller --onefile `
-            --name menu `
-            --distpath dist `
-            --workpath build `
-            --add-data "app;app" `
-            --hidden-import app.engine `
-            --hidden-import app.engine_mestesso `
-            --hidden-import app.engine_delega `
-            --hidden-import app.engine_intermediario `
-            --hidden-import app.output_manager `
-            --hidden-import app.processor `
-            --hidden-import app.database `
-            --hidden-import app.corrispettivi_engine `
-            --hidden-import app.transfrontaliere_engine `
-            --hidden-import app.cassetto_fiscale_engine `
-            --hidden-import app.deleghe_reader `
-            --hidden-import app.config `
-            --hidden-import app.log_config `
-            --hidden-import app.runner `
-            --hidden-import app.security `
-            --hidden-import app.dichiarazioni_engine `
-            --hidden-import app.f24_engine `
-            --hidden-import app.f24_generici_placeholder `
-            --hidden-import commands `
-            --hidden-import commands.fatture `
-            --hidden-import commands.f24 `
-            --hidden-import commands.cassetto `
-            --hidden-import commands.deleghe `
-            --hidden-import commands.tutto `
-            --hidden-import asn1crypto.cms `
-            --hidden-import lxml.etree `
-            --hidden-import lxml._elementpath `
-            --hidden-import sqlalchemy `
-            --hidden-import cryptography `
-            --collect-submodules app `
-            --collect-submodules commands `
-            menu.py
-        shell: powershell
+      - name: Build menu.exe
+        run: pyinstaller $env:PYINSTALLER_ARGS --name menu menu.py
+        shell: pwsh
 
-      - name: Compile cli.py → cli.exe
-        run: |
-          pyinstaller --onefile `
-            --name cli `
-            --distpath dist `
-            --workpath build `
-            --add-data "app;app" `
-            --hidden-import app.engine `
-            --hidden-import app.engine_mestesso `
-            --hidden-import app.engine_delega `
-            --hidden-import app.engine_intermediario `
-            --hidden-import app.output_manager `
-            --hidden-import app.processor `
-            --hidden-import app.database `
-            --hidden-import app.corrispettivi_engine `
-            --hidden-import app.transfrontaliere_engine `
-            --hidden-import app.cassetto_fiscale_engine `
-            --hidden-import app.deleghe_reader `
-            --hidden-import app.config `
-            --hidden-import app.log_config `
-            --hidden-import app.runner `
-            --hidden-import app.security `
-            --hidden-import app.dichiarazioni_engine `
-            --hidden-import app.f24_engine `
-            --hidden-import app.f24_generici_placeholder `
-            --hidden-import commands `
-            --hidden-import commands.fatture `
-            --hidden-import commands.f24 `
-            --hidden-import commands.cassetto `
-            --hidden-import commands.deleghe `
-            --hidden-import commands.tutto `
-            --hidden-import asn1crypto.cms `
-            --hidden-import lxml.etree `
-            --hidden-import lxml._elementpath `
-            --hidden-import sqlalchemy `
-            --hidden-import cryptography `
-            --collect-submodules app `
-            --collect-submodules commands `
-            cli.py
-        shell: powershell
+      - name: Build cli.exe
+        run: pyinstaller $env:PYINSTALLER_ARGS --name cli cli.py
+        shell: pwsh
 
-      - name: List build artifacts
+      - name: Verifica gli eseguibili
         run: |
-          dir dist\
-        shell: powershell
+          if (-not (Test-Path dist\menu\menu.exe)) { throw "menu.exe mancante" }
+          if (-not (Test-Path dist\cli\cli.exe)) { throw "cli.exe mancante" }
+          .\dist\cli\cli.exe --help | Out-String | Write-Host
+          if ($LASTEXITCODE -ne 0) { throw "cli.exe --help è terminato con errore" }
+        shell: pwsh
+
+      - name: Crea gli archivi
+        run: |
+          Compress-Archive -Path dist\menu\* -DestinationPath dist\Fec_AdE_menu_windows.zip -Force
+          Compress-Archive -Path dist\cli\* -DestinationPath dist\Fec_AdE_cli_windows.zip -Force
+        shell: pwsh
 
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
         with:
           name: fec-ade-windows-${{ github.ref_name }}
-          path: dist/
-          compression-level: 9
+          path: |
+            dist/Fec_AdE_menu_windows.zip
+            dist/Fec_AdE_cli_windows.zip
+          compression-level: 0
 
       - name: Create Release (on tag)
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
           files: |
-            dist/menu.exe
-            dist/cli.exe
+            dist/Fec_AdE_menu_windows.zip
+            dist/Fec_AdE_cli_windows.zip
           name: Release ${{ github.ref_name }}
           body: |
             ## Fec_AdE ${{ github.ref_name }}
 
-            ### Windows eseguibili standalone
+            ### Windows — eseguibili standalone
 
-            - `menu.exe` — Menu interattivo
-            - `cli.exe` — CLI diretta (argparse)
-            
+            - `Fec_AdE_menu_windows.zip` — menu interattivo (`menu.exe`)
+            - `Fec_AdE_cli_windows.zip` — CLI diretta (`cli.exe`)
+
             ### Note
-            - Python **non** richiesto — gli EXE sono autonomi
-            - Per il Cassetto Fiscale, installa [Playwright](https://playwright.dev/python/) + Chromium
-            - Scarica, estrai, crea `%USERPROFILE%\.fec_ade\config.env` con le tue credenziali
+            - Python **non** richiesto: gli archivi sono autonomi
+            - Scompatta l'archivio e avvia l'eseguibile
+            - Crea `%USERPROFILE%\.fec_ade\config.env` con le tue credenziali
+            - Il Cassetto Fiscale funziona via HTTP, senza browser
           draft: false
           prerelease: false

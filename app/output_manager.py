@@ -5,7 +5,6 @@ import time
 from datetime import datetime
 from typing import Dict, Any, Optional
 from asn1crypto import cms
-from app.processor import process_xml_file
 
 # Mappa categorie inglese → nome cartella italiano (nuova struttura)
 CATEGORY_FOLDER_MAP: Dict[str, str] = {
@@ -88,6 +87,8 @@ class OutputManager:
 
     def _handle_db_hook(self, xml_path: str, data_ricezione=None):
         if self.db_enabled:
+            from app.processor import process_xml_file
+
             status = process_xml_file(xml_path, data_ricezione=data_ricezione)
             if status in self.db_stats:
                 self.db_stats[status] += 1

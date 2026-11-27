@@ -78,6 +78,25 @@ automatici), CA (carburanti), MC e RC (ricevute commerciali). Il periodo
 richiesto viene suddiviso automaticamente in finestre di 90 giorni, il
 limite accettato dal portale.
 
+## Cassetto Fiscale
+
+Il Cassetto Fiscale viene interrogato via HTTP, **senza browser**: nessuna
+dipendenza da Playwright o Chromium.
+
+| Variabile | Effetto |
+|-----------|---------|
+| `FEC_CASSETTO_ENGINE=http` | Modalità predefinita: solo richieste HTTP |
+| `FEC_CASSETTO_ENGINE=browser` | Usa Playwright (diagnosi) |
+| `FEC_CASSETTO_ENGINE=auto` | Prova HTTP, poi ripiega sul browser |
+| `FEC_DEBUG_HTML=1` | Salva l'HTML delle pagine consultate |
+
+## Installazione come eseguibile
+
+Le build di GitHub Actions producono due archivi, senza necessità di Python:
+
+- `Fec_AdE_menu_windows.zip` — menu interattivo
+- `Fec_AdE_cli_windows.zip` — interfaccia a riga di comando
+
 ---
 
 ## ⚠️ Disclaimer

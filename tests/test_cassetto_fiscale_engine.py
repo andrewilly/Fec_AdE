@@ -51,38 +51,34 @@ class TestConstants:
 
 
 class TestCassettoFiscaleEngineInit:
-    """Test per inizializzazione del CassettoFiscaleEngine."""
+    """Test per l'inizializzazione della sessione Cassetto."""
+
+    @staticmethod
+    def _risposte_init(status_init=200, x_appl="APPL123"):
+        home = MagicMock()
+        home.status_code = 200
+        light = MagicMock()
+        light.status_code = 200
+        light.headers = {"x-appl": x_appl}
+        init = MagicMock()
+        init.status_code = status_init
+        init.json.return_value = {"chiaveCassetto": "CHIAVE_123", "esito": "OK"}
+        entry = MagicMock()
+        entry.status_code = 200
+        entry.text = "<html></html>"
+        return home, light, init, entry
 
     def test_initial_state(self):
         """Engine appena creato non è inizializzato."""
-        mock_session = MagicMock()
-        engine = CassettoFiscaleEngine(mock_session, print)
+        engine = CassettoFiscaleEngine(MagicMock(), print)
         assert engine.initialized is False
         assert engine.chiave_cassetto is None
 
     def test_init_session_success(self):
-        """init_session() chiama gli endpoint corretti."""
+        """initLight fornisce x-appl, initCassetto è una GET con X-Appl."""
         mock_session = MagicMock()
-
-        # Mock delle risposte HTTP
-        home_resp = MagicMock()
-        home_resp.status_code = 200
-
-        init_light_resp = MagicMock()
-        init_light_resp.status_code = 200
-
-        init_cassetto_resp = MagicMock()
-        init_cassetto_resp.status_code = 200
-        init_cassetto_resp.json.return_value = {
-            "chiaveCassetto": "CHIAVE_123",
-            "esito": "OK"
-        }
-
-        # Home e initLight sono GET, initCassetto è POST
-        mock_session.get.side_effect = [
-            home_resp, init_light_resp,
-        ]
-        mock_session.post.return_value = init_cassetto_resp
+        home, light, init, entry = self._risposte_init()
+        mock_session.get.side_effect = [home, light, init, entry]
 
         engine = CassettoFiscaleEngine(mock_session, print)
         result = engine.init_session()
@@ -91,40 +87,31 @@ class TestCassettoFiscaleEngineInit:
         assert engine.chiave_cassetto == "CHIAVE_123"
         assert result["chiaveCassetto"] == "CHIAVE_123"
 
-        # Verifica che initCassetto sia stato chiamato via POST
-        assert mock_session.get.call_count == 2
-        assert mock_session.post.call_count == 1
-        mock_session.post.assert_called_once()
-        # Verifica che l'URL contenga initCassetto
-        call_url = mock_session.post.call_args[0][0]
-        assert "initCassetto" in call_url
+        # home + initLight + initCassetto + cassfisc-web, tutte GET
+        assert mock_session.get.call_count == 4
+        mock_session.post.assert_not_called()
+
+        url_init = mock_session.get.call_args_list[2][0][0]
+        assert "initCassetto" in url_init
+        headers_init = mock_session.get.call_args_list[2][1]["headers"]
+        assert headers_init.get("X-Appl") == "APPL123"
 
     def test_init_session_home_fail(self):
-        """Fallimento home page."""
+        """Home non raggiungibile."""
         mock_session = MagicMock()
-        mock_resp = MagicMock()
-        mock_resp.status_code = 500
-        mock_session.get.return_value = mock_resp
+        resp = MagicMock()
+        resp.status_code = 500
+        mock_session.get.return_value = resp
 
         engine = CassettoFiscaleEngine(mock_session, print)
         with pytest.raises(CassettoFiscaleError, match="Cassetto Fiscale non raggiungibile"):
             engine.init_session()
 
     def test_init_cassetto_fail(self):
-        """Fallimento initCassetto."""
+        """initCassetto risponde 403 per due volte → errore."""
         mock_session = MagicMock()
-
-        home_resp = MagicMock()
-        home_resp.status_code = 200
-        init_light_resp = MagicMock()
-        init_light_resp.status_code = 200
-        init_cassetto_resp = MagicMock()
-        init_cassetto_resp.status_code = 403
-
-        mock_session.get.side_effect = [
-            home_resp, init_light_resp,
-        ]
-        mock_session.post.return_value = init_cassetto_resp
+        home, light, init, entry = self._risposte_init(status_init=403)
+        mock_session.get.side_effect = [home, light, init, home, init]
 
         engine = CassettoFiscaleEngine(mock_session, print)
         with pytest.raises(CassettoFiscaleError, match="Init Cassetto Fiscale"):
@@ -142,7 +129,22 @@ class TestCassettoFiscaleEngineInit:
 
 
 class TestCambiaCliente:
-    """Test per cambio cliente."""
+    """Test per il cambio cliente."""
+
+    @staticmethod
+    def _engine_inizializzato(mock_session, post_side_effect):
+        home = MagicMock(); home.status_code = 200
+        light = MagicMock(); light.status_code = 200
+        light.headers = {"x-appl": "APPL123"}
+        init = MagicMock(); init.status_code = 200
+        init.json.return_value = {"esito": "OK"}
+        entry = MagicMock(); entry.status_code = 200
+        entry.text = "<html></html>"
+        mock_session.get.side_effect = [home, light, init, entry]
+        mock_session.post.side_effect = post_side_effect
+        engine = CassettoFiscaleEngine(mock_session, print)
+        engine.init_session()
+        return engine
 
     def test_cambia_cliente_not_initialized(self):
         """cambia_cliente() senza init_session() fallisce."""
@@ -151,109 +153,46 @@ class TestCambiaCliente:
             engine.cambia_cliente("01234567890")
 
     def test_cambia_cliente_success(self):
-        """Cambio cliente riuscito con pIva."""
+        """Cambio cliente riuscito al primo tentativo, con body cf."""
         mock_session = MagicMock()
+        ok = MagicMock(); ok.status_code = 200
+        ok.json.return_value = {"esito": "OK", "cf": "01234567890"}
+        engine = self._engine_inizializzato(mock_session, [ok])
 
-        home_resp = MagicMock()
-        home_resp.status_code = 200
-        init_light_resp = MagicMock()
-        init_light_resp.status_code = 200
-        init_cassetto_resp = MagicMock()
-        init_cassetto_resp.status_code = 200
-        init_cassetto_resp.json.return_value = {"esito": "OK"}
-
-        cambia_resp = MagicMock()
-        cambia_resp.status_code = 200
-        cambia_resp.json.return_value = {"esito": "OK", "cliente": "01234567890"}
-
-        # GET: home, initLight
-        mock_session.get.side_effect = [
-            home_resp, init_light_resp,
-        ]
-        # POST: initCassetto (OK), poi cambiaCliente (OK)
-        mock_session.post.side_effect = [
-            init_cassetto_resp, cambia_resp,
-        ]
-
-        engine = CassettoFiscaleEngine(mock_session, print)
-        engine.init_session()
         result = engine.cambia_cliente("01234567890")
 
         assert engine._current_piva == "01234567890"
         assert result.get("esito") == "OK"
-        # POST: initCassetto + cambiaCliente(1 tentativo) = 2
-        assert mock_session.post.call_count == 2
+        assert mock_session.post.call_count == 1
+        assert mock_session.post.call_args[1]["json"] == {"cf": "01234567890"}
 
-    def test_cambia_cliente_fallisce_piva_poi_cf(self):
-        """409 su pIva → riprova con cf."""
+    def test_cambia_cliente_ripiega_su_piva(self):
+        """cf risponde 409 → riprova con pIva."""
         mock_session = MagicMock()
-
-        home_resp = MagicMock()
-        home_resp.status_code = 200
-        init_light_resp = MagicMock()
-        init_light_resp.status_code = 200
-        init_cassetto_resp = MagicMock()
-        init_cassetto_resp.status_code = 200
-        init_cassetto_resp.json.return_value = {"esito": "OK"}
-
-        # Prima risposta: 409 con pIva
-        resp_409 = MagicMock()
-        resp_409.status_code = 409
+        resp_409 = MagicMock(); resp_409.status_code = 409
         resp_409.text = '{"message":"Conflitto"}'
         resp_409.json.return_value = {"message": "Conflitto"}
+        ok = MagicMock(); ok.status_code = 200
+        ok.json.return_value = {"esito": "OK"}
+        engine = self._engine_inizializzato(mock_session, [resp_409, ok])
 
-        # Seconda risposta: 200 con cf
-        resp_cf_ok = MagicMock()
-        resp_cf_ok.status_code = 200
-        resp_cf_ok.json.return_value = {"esito": "OK", "cliente": "RZZNGL83E46L628K"}
+        result = engine.cambia_cliente("01234567890")
 
-        # GET: home, initLight
-        mock_session.get.side_effect = [
-            home_resp, init_light_resp,
-        ]
-        # POST: initCassetto (OK), pIva (409), cf (OK) = 3
-        mock_session.post.side_effect = [
-            init_cassetto_resp, resp_409, resp_cf_ok,
-        ]
-
-        engine = CassettoFiscaleEngine(mock_session, print)
-        engine.init_session()
-        result = engine.cambia_cliente("RZZNGL83E46L628K")
-
-        assert engine._current_piva == "RZZNGL83E46L628K"
         assert result.get("esito") == "OK"
-        assert mock_session.post.call_count == 3  # initCassetto + pIva + cf
+        assert mock_session.post.call_count == 2
+        assert mock_session.post.call_args_list[0][1]["json"] == {"cf": "01234567890"}
+        assert mock_session.post.call_args_list[1][1]["json"] == {"pIva": "01234567890"}
 
     def test_cambia_cliente_entrambi_falliscono(self):
-        """Sia pIva che cf danno 409 → errore."""
+        """cf e pIva danno 409 → errore."""
         mock_session = MagicMock()
-
-        home_resp = MagicMock()
-        home_resp.status_code = 200
-        init_light_resp = MagicMock()
-        init_light_resp.status_code = 200
-        init_cassetto_resp = MagicMock()
-        init_cassetto_resp.status_code = 200
-        init_cassetto_resp.json.return_value = {"esito": "OK"}
-
-        resp_409 = MagicMock()
-        resp_409.status_code = 409
+        resp_409 = MagicMock(); resp_409.status_code = 409
         resp_409.text = '{"message":"Conflitto"}'
         resp_409.json.return_value = {"message": "Conflitto"}
+        engine = self._engine_inizializzato(mock_session, [resp_409, resp_409])
 
-        # GET: home, initLight
-        mock_session.get.side_effect = [
-            home_resp, init_light_resp,
-        ]
-        # POST: initCassetto, pIva(409), cf(409) = 3
-        mock_session.post.side_effect = [
-            init_cassetto_resp, resp_409, resp_409,
-        ]
-
-        engine = CassettoFiscaleEngine(mock_session, print)
-        engine.init_session()
-        with pytest.raises(CassettoFiscaleError, match="Cambio cliente"):
-            engine.cambia_cliente("RZZNGL83E46L628K")
+        with pytest.raises(CassettoFiscaleError, match="Cambio cliente non riuscito"):
+            engine.cambia_cliente("01234567890")
 
 
 class TestNavigazione:

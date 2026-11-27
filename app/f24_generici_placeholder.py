@@ -1,7 +1,7 @@
 """
 Download F24 generici (tasse, contributi) dal Cassetto Fiscale.
 
-IMPLEMENTAZIONE REALE basata su reverse engineering di RecuFatture.exe.
+Implementazione basata sugli endpoint del Cassetto Fiscale.
 
 Il Cassetto Fiscale (cassetto.agenziaentrate.gov.it) è un sistema SEPARATO
 da Fatture e Corrispettivi (ivaservizi), ma utilizza la stessa sessione SSO.

@@ -32,7 +32,7 @@ _CassettoEngine = Any  # CassettoFiscaleEngine | CassettoFiscaleBrowserEngine
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
-# Engine unificato con fallback automatico browser
+# Selezione dell'engine del Cassetto Fiscale
 # ═══════════════════════════════════════════════════════════════════════════════
 
 
@@ -44,57 +44,47 @@ def _init_cassetto_engine(
     pin: str = "",
     password: str = "",
 ) -> _CassettoEngine:
-    """
-    Inizializza un engine Cassetto Fiscale con fallback a Playwright.
+    """Inizializza l'engine del Cassetto Fiscale.
 
-    Prova prima l'engine request-based (CassettoFiscaleEngine).
-    Se init_session() restituisce 409 persistente, passa al browser
-    (CassettoFiscaleBrowserEngine) se Playwright + Chromium è disponibile.
+    Modalità controllata da ``FEC_CASSETTO_ENGINE``:
+
+    - ``http`` (default): solo richieste HTTP, nessun browser
+    - ``browser``: solo Playwright (per diagnosi o account particolari)
+    - ``auto``: prova HTTP e, se fallisce, ripiega su Playwright
 
     Args:
         engine: FEScraperEngine già autenticato.
         piva: CF/P.IVA del cliente target.
         logger_func: Funzione di logging.
-        cf, pin, password: Credenziali per il login browser (fallback).
+        cf, pin, password: Credenziali per il login browser (solo modalità browser/auto).
 
     Returns:
-        Un engine Cassetto Fiscale inizializzato (request o browser).
+        Un engine Cassetto Fiscale inizializzato.
     """
     from app.cassetto_fiscale_engine import CassettoFiscaleEngine
 
-    # Tentativo 1: engine request-based
+    modalita = (os.environ.get("FEC_CASSETTO_ENGINE") or "http").strip().lower()
+
+    if modalita == "browser":
+        return _init_browser_engine(engine, piva, logger_func, cf, pin, password)
+
     cf_engine = CassettoFiscaleEngine(engine.session, logger_func)
     try:
         cf_engine.init_session()
-    except Exception as e:
-        logger_func(f"  Engine request: init fallito ({e}) — provo browser...")
-    else:
-        if cf_engine.initialized:
-            # init_session è riuscita (200 o 409 considerato OK dal codice)
-            try:
-                _try_cambia_cliente_se_needed(cf_engine, piva, logger_func)
-                return cf_engine
-            except Exception:
-                # Cambio cliente fallito — proviamo col browser se disponibile
-                logger_func("  Cambio cliente fallito via request — provo browser...")
-                pass
-
-    # Tentativo 2: browser engine (Playwright)
-    return _init_browser_engine(engine, piva, logger_func, cf, pin, password)
-
-
-def _try_cambia_cliente_se_needed(
-    cf_engine: _CassettoEngine,
-    piva: str,
-    logger_func: Callable[..., None],
-):
-    """Cambia cliente se l'engine supporta il metodo cambia_cliente."""
-    if hasattr(cf_engine, "cambia_cliente") and callable(cf_engine.cambia_cliente):
-        try:
+        if hasattr(cf_engine, "cambia_cliente"):
             cf_engine.cambia_cliente(piva)
-        except Exception:
-            raise
-    # Se non ha cambia_cliente (es. browser engine), assume già attivo
+        return cf_engine
+    except Exception as e:
+        logger_func(f"Cassetto Fiscale via HTTP non disponibile: {e}")
+        if modalita != "auto":
+            raise RuntimeError(
+                "Cassetto Fiscale non accessibile via HTTP. "
+                "Per tentare il fallback browser imposta FEC_CASSETTO_ENGINE=auto "
+                "e installa Playwright + Chromium."
+            ) from e
+
+    logger_func("Ripiego su browser (FEC_CASSETTO_ENGINE=auto)...")
+    return _init_browser_engine(engine, piva, logger_func, cf, pin, password)
 
 
 def _init_browser_engine(

@@ -10,9 +10,9 @@ Utilizza la stessa sessione SSO del portale (login IAMPE), ma richiede
 una inizializzazione esplicita della sessione sul dominio Cassetto
 prima di poter interrogare gli endpoint.
 
-Endpoint scoperti tramite reverse engineering di RecuFatture.exe:
-  - initCassetto  : POST /casshome-rest/rs/initCassetto?v=
-  - initLight     : GET  /casshome-rest/rs/initLight?v=
+Endpoint utilizzati:
+  - initLight     : GET  /casshome-rest/rs/initLight?v=      (restituisce x-appl)
+  - initCassetto  : GET  /casshome-rest/rs/initCassetto?v=   (con header X-Appl)
   - cambiaCliente : POST /casshome-rest/rs/cambiaCliente?v=
   - CassettoFiscaleServlet : GET /cassfisc-web/CassettoFiscaleServlet?Ric=TIPO&Anno=ANNO
 
@@ -36,34 +36,13 @@ import os
 import re
 from datetime import datetime
 from typing import Any, Callable, Dict, List, Optional, Tuple
-from urllib.parse import urljoin, urlencode, parse_qs
+from urllib.parse import urljoin, urlencode, parse_qs, urlsplit
 
 import requests
 from lxml import etree, html
 
 from app.engine import unix_ms
 from app.security import get_ca_bundle
-
-# ─── Browser fallback (opzionale, solo se playwright installato) ─────────────
-
-_BROWSER_ENGINE = None  # type: ignore
-
-def _get_browser_engine():
-    """Importa e restituisce la classe CassettoFiscaleBrowserEngine."""
-    global _BROWSER_ENGINE
-    if _BROWSER_ENGINE is None:
-        try:
-            from app.cassetto_fiscale_browser import (
-                CassettoFiscaleBrowserEngine as BE,
-                PLAYWRIGHT_AVAILABLE,
-            )
-            if PLAYWRIGHT_AVAILABLE:
-                _BROWSER_ENGINE = BE
-        except ImportError:
-            _BROWSER_ENGINE = False  # type: ignore
-        except Exception:
-            _BROWSER_ENGINE = False  # type: ignore
-    return _BROWSER_ENGINE if _BROWSER_ENGINE else None
 
 # ─── Costanti ───────────────────────────────────────────────────────────────────
 
@@ -218,90 +197,88 @@ class CassettoFiscaleEngine:
                 f"Forse la sessione SSO non è più valida."
             )
 
-        # Step 2: initLight (prepara il JS client)
+        # Step 2: initLight → restituisce l'header x-appl della sessione
+        x_appl = ""
         try:
             r2 = self.session.get(
                 f"{CASSETTO_REST}/initLight?v={unix_ms()}",
+                headers={"Accept": "application/json, text/plain, */*"},
                 verify=get_ca_bundle(),
                 timeout=15,
+            )
+            x_appl = r2.headers.get("x-appl", "") or ""
+            self.logger(
+                f"  InitLight: HTTP {r2.status_code} "
+                f"(x-appl {'presente' if x_appl else 'assente'})"
             )
         except requests.RequestException as e:
             self.logger(f"  InitLight: errore (non bloccante): {e}")
-        else:
-            self.logger(f"  InitLight: HTTP {r2.status_code}")
 
-        # Step 3: initCassetto (POST)
-        # NOTA: HTTP 409 ≠ "già inizializzato". Può anche significare
-        # "sessione scaduta/non valida". In tal caso, riproviamo con
-        # una GET a CassHomeWeb/home per forzare un refresh SSO.
-        try:
-            r3 = self.session.post(
-                f"{CASSETTO_REST}/initCassetto?v={unix_ms()}",
-                json={},
-                headers={"Content-Type": "application/json"},
-                verify=get_ca_bundle(),
-                timeout=15,
-            )
-        except requests.RequestException as e:
-            raise CassettoFiscaleError(
-                f"Init Cassetto Fiscale fallito: {e}"
-            )
+        # Step 3: initCassetto — GET con l'header X-AppL.
+        # Il portale rifiuta con 409 il POST senza X-AppL: la GET con
+        # X-AppL è la sequenza corretta.
+        headers_init = {"Accept": "application/json, text/plain, */*"}
+        if x_appl:
+            headers_init["X-Appl"] = x_appl
+        self._x_appl = x_appl
 
-        if r3.status_code == 409:
-            # Potrebbe essere sessione scaduta → riprova con refresh SSO
-            self.logger(
-                "  InitCassetto: HTTP 409 — provo refresh SSO..."
-            )
-            # Re-visita la home per refresh SSO cookie
+        r3 = None
+        for tentativo in (1, 2):
             try:
-                r_home2 = self.session.get(
-                    CASSETTO_HOME,
-                    allow_redirects=True,
-                    verify=get_ca_bundle(),
-                    timeout=30,
-                )
-                self.logger(f"  Refresh home: HTTP {r_home2.status_code}")
-            except requests.RequestException as e:
-                self.logger(f"  Refresh home fallito: {e}")
-
-            # Riprova initCassetto
-            try:
-                r3 = self.session.post(
+                r3 = self.session.get(
                     f"{CASSETTO_REST}/initCassetto?v={unix_ms()}",
-                    json={},
-                    headers={"Content-Type": "application/json"},
+                    headers=headers_init,
                     verify=get_ca_bundle(),
-                    timeout=15,
-                )
-                self.logger(
-                    f"  InitCassetto (ritentativo): HTTP {r3.status_code}"
+                    timeout=20,
                 )
             except requests.RequestException as e:
                 raise CassettoFiscaleError(
-                    f"Init Cassetto Fiscale (ritentativo) fallito: {e}"
+                    f"Init Cassetto Fiscale fallito: {e}"
                 )
+            self.logger(f"  InitCassetto: HTTP {r3.status_code}")
+            if r3.status_code == 200:
+                break
+            if tentativo == 1:
+                # Refresh SSO e riprova una volta
+                try:
+                    self.session.get(
+                        CASSETTO_HOME, allow_redirects=True,
+                        verify=get_ca_bundle(), timeout=30,
+                    )
+                except requests.RequestException:
+                    pass
 
-        # Dopo il ritentativo, accetta 200 o 409
-        if r3.status_code == 409:
-            self.logger(
-                "  InitCassetto: HTTP 409 persistente. "
-                "Proseguo assumendo sessione già attiva."
-            )
-            self._initialized = True
-            return {"esito": "OK", "note": "sessione 409 persistente"}
-
-        if r3.status_code != 200:
+        if r3 is None or r3.status_code != 200:
+            stato = r3.status_code if r3 is not None else "n/d"
             raise CassettoFiscaleError(
-                f"Init Cassetto Fiscale: HTTP {r3.status_code}. "
-                f"Forse l'utenza non ha accesso al Cassetto Fiscale."
+                f"Init Cassetto Fiscale: HTTP {stato}. "
+                f"Verifica che l'utenza abbia accesso al Cassetto Fiscale."
             )
 
+        # Step 4: apre l'area consultazioni. Senza questo passaggio la
+        # servlet risponde con la sola cornice di navigazione.
         try:
-            data = r3.json()
-        except Exception as e:
-            raise CassettoFiscaleError(
-                f"Init Cassetto Fiscale: JSON malformato: {e}"
+            r_entry = self.session.get(
+                f"{CASSETTO_BASE}/cassfisc-web",
+                headers={
+                    "Accept": "text/html,application/xhtml+xml,*/*;q=0.8",
+                    "Referer": CASSETTO_HOME,
+                },
+                verify=get_ca_bundle(),
+                timeout=30,
             )
+            self.logger(f"  Cassfisc-web: HTTP {r_entry.status_code}")
+        except requests.RequestException as e:
+            self.logger(f"  Cassfisc-web non raggiungibile: {e}")
+
+        # Il corpo di initCassetto può essere vuoto: la sessione è
+        # comunque valida se lo stato è 200.
+        data: Dict[str, Any] = {}
+        if r3.text and r3.text.strip():
+            try:
+                data = r3.json()
+            except Exception:
+                self.logger("  InitCassetto: corpo non JSON, sessione comunque attiva")
 
         # Estrai eventuale chiave cassetto
         self._chiave_cassetto = (
@@ -345,38 +322,42 @@ class CassettoFiscaleEngine:
 
         self.logger(f"Cassetto Fiscale: cambio cliente a {piva}...")
 
-        # Tentativo 1: con pIva
-        body = {"pIva": piva}
-        r = self._try_cambia_cliente(body)
-        if r is not None:
-            self._current_piva = piva
-            self.logger(f"Cassetto Fiscale: cliente cambiato a {piva} (body={body}).")
-            return r
-
-        # Tentativo 2: con cf
+        # Tentativo 1: con cf (forma accettata dal servizio)
         body = {"cf": piva}
         r = self._try_cambia_cliente(body)
         if r is not None:
             self._current_piva = piva
-            self.logger(f"Cassetto Fiscale: cliente cambiato a {piva} (body={body}).")
+            self.logger(f"Cassetto Fiscale: cliente cambiato a {piva}.")
             return r
 
-        # Entrambi falliti
+        # Tentativo 2: con pIva (per soggetti con partita IVA)
+        body = {"pIva": piva}
+        r = self._try_cambia_cliente(body)
+        if r is not None:
+            self._current_piva = piva
+            self.logger(f"Cassetto Fiscale: cliente cambiato a {piva} (pIva).")
+            return r
+
         raise CassettoFiscaleError(
-            f"Cambio cliente: HTTP 409 anche con 'cf'. "
-            f"Verifica che {piva} abbia una delega attiva "
-            f"sul Cassetto Fiscale."
+            f"Cambio cliente non riuscito per {piva}: "
+            f"verifica che abbia una delega attiva sul Cassetto Fiscale."
         )
 
     def _try_cambia_cliente(self, body: Dict[str, str]) -> Optional[Dict[str, Any]]:
         """Prova una chiamata a cambiaCliente con un body specifico."""
         try:
+            headers = {
+                "Content-Type": "application/json",
+                "Accept": "application/json, text/plain, */*",
+            }
+            if getattr(self, "_x_appl", ""):
+                headers["X-Appl"] = self._x_appl
             r = self.session.post(
                 f"{CASSETTO_REST}/cambiaCliente?v={unix_ms()}",
                 json=body,
-                headers={"Content-Type": "application/json"},
+                headers=headers,
                 verify=get_ca_bundle(),
-                timeout=15,
+                timeout=20,
             )
         except requests.RequestException as e:
             self.logger(f"  Cambio cliente fallito (body={body}): {e}")
@@ -480,9 +461,16 @@ class CassettoFiscaleEngine:
         url = self._build_servlet_url(ric, anno, extra_params)
         self.logger(f"Navigazione Cassetto: Ric={ric} Anno={anno} P.IVA={piva or '-'}")
 
+        headers = {
+            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+            "Accept-Language": "it-IT,it;q=0.9,en;q=0.8",
+            "Referer": CASSETTO_HOME,
+            "Upgrade-Insecure-Requests": "1",
+        }
         try:
             r = self.session.get(
                 url,
+                headers=headers,
                 verify=get_ca_bundle(),
                 timeout=30,
             )
@@ -580,6 +568,150 @@ class CassettoFiscaleEngine:
 
         return results
 
+    def parse_stampa_links(self, html_text: str) -> List[Dict[str, str]]:
+        """Estrae i link di stampa dei documenti dall'HTML della servlet.
+
+        Le pagine del Cassetto non usano ``<a href>``: il link di stampa sta
+        nel testo di uno ``span`` con classe ``hrefStampa``. Vengono raccolti
+        anche gli eventuali ``<a>`` che puntano alla servlet con ``stampa=``.
+
+        Returns:
+            Lista di dict con 'url', 'descrizione', 'protocollo', 'indice', 'tipo'.
+        """
+        try:
+            tree = html.fromstring(html_text)
+        except Exception as e:
+            self.logger(f"  Parsing HTML fallito: {e}")
+            return []
+
+        candidati: List[Tuple[str, str]] = []
+
+        # 1) span/hrefStampa (struttura attuale del portale)
+        for el in tree.xpath("//*[contains(@class, 'hrefStampa')]"):
+            testo_link = (el.text_content() or "").strip()
+            if "stampa=" in testo_link.lower():
+                candidati.append((testo_link, (el.get("title") or "").strip()))
+
+        # 2) ancore classiche (strutture precedenti o sezioni diverse)
+        for a in tree.xpath("//a[@href]"):
+            href = (a.get("href") or "").strip()
+            if "stampa=" in href.lower():
+                titolo = a.get("title") or a.get("aria-label") or ""
+                candidati.append((href, titolo or (a.text_content() or "").strip()))
+
+        out: List[Dict[str, str]] = []
+        visti: set = set()
+        for href, titolo in candidati:
+            if href.startswith("/"):
+                url = urljoin(CASSETTO_BASE, href)
+            elif href.startswith("http"):
+                url = href
+            else:
+                url = urljoin(CASSETTO_SERVLET, href)
+            if url in visti:
+                continue
+            visti.add(url)
+
+            parametri: Dict[str, str] = {}
+            try:
+                query = parse_qs(urlsplit(url).query)
+                parametri = {k: (v[0] if v else "") for k, v in query.items()}
+            except Exception:
+                pass
+
+            out.append({
+                "url": url,
+                "descrizione": titolo or parametri.get("Ric", "documento"),
+                "protocollo": parametri.get("Protocollo", ""),
+                "indice": parametri.get("indice", ""),
+                "tipo": "PDF" if "stampa=P" in url else "DOWNLOAD",
+            })
+        return out
+
+    def estrai_form_download(self, html_text: str) -> Optional[Dict[str, Any]]:
+        """Riconosce il form che genera il PDF di un documento.
+
+        Alcune sezioni (es. Certificazioni Uniche) non espongono un link
+        diretto: il PDF viene prodotto da un POST con campi nascosti.
+        """
+        try:
+            tree = html.fromstring(html_text)
+        except Exception:
+            return None
+        for form in tree.xpath("//form"):
+            campi: Dict[str, str] = {}
+            for inp in form.xpath(".//input[@name]"):
+                nome = inp.get("name")
+                valore = inp.get("value") or ""
+                if nome:
+                    campi[nome] = valore
+            if campi.get("stampa") and campi.get("Protocollo"):
+                azione = form.get("action") or "/cassfisc-web/CassettoFiscaleServlet"
+                return {"action": urljoin(CASSETTO_BASE, azione), "dati": campi}
+        return None
+
+    def scarica_form_download(self, form: Dict[str, Any]) -> Optional[bytes]:
+        """Esegue il POST del form e restituisce il contenuto scaricato."""
+        try:
+            r = self.session.post(
+                form["action"],
+                data=form["dati"],
+                headers={
+                    "Accept": "application/pdf,*/*",
+                    "Referer": CASSETTO_HOME,
+                },
+                verify=get_ca_bundle(),
+                timeout=120,
+            )
+        except requests.RequestException as e:
+            self.logger(f"  Download via form fallito: {e}")
+            return None
+        if r.status_code != 200 or not r.content:
+            self.logger(f"  Download via form: HTTP {r.status_code}")
+            return None
+        return r.content
+
+    def parse_dettaglio_links(self, html_text: str) -> List[Dict[str, str]]:
+        """Estrae i link che aprono il dettaglio di un documento.
+
+        Alcune sezioni (es. Certificazioni Uniche) non espongono il link di
+        stampa nella lista: la lista contiene un collegamento alla servlet
+        con ``Protocollo`` che apre una pagina di dettaglio, dalla quale si
+        ottiene poi il link di stampa.
+        """
+        try:
+            tree = html.fromstring(html_text)
+        except Exception as e:
+            self.logger(f"  Parsing HTML fallito: {e}")
+            return []
+
+        out: List[Dict[str, str]] = []
+        visti: set = set()
+        for a in tree.xpath("//a[@href]"):
+            href = (a.get("href") or "").strip()
+            if "CassettoFiscaleServlet" not in href or "stampa=" in href.lower():
+                continue
+            if "Protocollo=" not in href:
+                continue
+            url = urljoin(CASSETTO_BASE, href) if href.startswith("/") else href
+            if url in visti:
+                continue
+            visti.add(url)
+            parametri: Dict[str, str] = {}
+            try:
+                query = parse_qs(urlsplit(url).query)
+                parametri = {k: (v[0] if v else "") for k, v in query.items()}
+            except Exception:
+                pass
+            out.append({
+                "url": url,
+                "descrizione": (a.text_content() or "").strip() or "documento",
+                "protocollo": parametri.get("Protocollo", ""),
+                "indice": parametri.get("indice", ""),
+                "tipo": "DETTAGLIO",
+            })
+        return out
+
     def parse_document_links_from_html(
         self, html_text: str
     ) -> List[Dict[str, str]]:
@@ -676,45 +808,88 @@ class CassettoFiscaleEngine:
             self.logger(f"  Documenti {ric}/{anno}: risposta vuota.")
             return []
 
-        # Prova prima come tabella
-        records = self.parse_table_from_html(html_text)
+        # I documenti del Cassetto sono raggiungibili tramite link di stampa
+        records = self.parse_stampa_links(html_text)
 
-        # Se nessuna tabella, cerca link a documenti
         if not records:
-            docs = self.parse_document_links_from_html(html_text)
-            if docs:
-                records = [
-                    {
-                        "tipo": d["tipo"],
-                        "url": d["url"],
-                        "descrizione": d["testo"],
-                    }
-                    for d in docs
-                ]
+            # Alcune sezioni richiedono due passaggi: lista → dettaglio → stampa
+            dettagli = self.parse_dettaglio_links(html_text)
+            for voce in dettagli:
+                if len(records) >= 100:
+                    break
+                try:
+                    risposta = self.session.get(
+                        voce["url"],
+                        headers={
+                            "Accept": "text/html,application/xhtml+xml,*/*;q=0.8",
+                            "Referer": CASSETTO_HOME,
+                        },
+                        verify=get_ca_bundle(),
+                        timeout=30,
+                    )
+                except requests.RequestException:
+                    continue
+                if risposta.status_code != 200 or not risposta.text:
+                    continue
+                sub = self.parse_stampa_links(risposta.text)
+                if sub:
+                    documento = sub[0]
+                    documento["protocollo"] = documento.get("protocollo") or voce.get("protocollo", "")
+                    documento["descrizione"] = voce.get("descrizione") or documento.get("descrizione", "")
+                    records.append(documento)
+                    continue
+
+                # Nessun link diretto: il PDF è prodotto da un form POST
+                form = self.estrai_form_download(risposta.text)
+                if not form:
+                    continue
+                contenuto = self.scarica_form_download(form)
+                if not contenuto:
+                    continue
+                cartella = os.path.join(
+                    os.environ.get("TMPDIR", "/tmp"), "fec_ade_cassetto"
+                )
+                os.makedirs(cartella, exist_ok=True)
+                nome = re.sub(r"[^A-Za-z0-9_-]", "_", voce.get("protocollo", "") or "documento")
+                percorso = os.path.join(cartella, f"{ric}_{anno}_{nome}.pdf")
+                with open(percorso, "wb") as f:
+                    f.write(contenuto)
+                records.append({
+                    "url": form["action"],
+                    "tipo": "PDF",
+                    "descrizione": voce.get("descrizione") or "documento",
+                    "protocollo": voce.get("protocollo", ""),
+                    "indice": "",
+                    "local_path": percorso,
+                })
+
+        if not records:
+            # Riserva: qualche sezione espone ancora una tabella
+            records = self.parse_table_from_html(html_text)
+
+        # Esclude i link di navigazione
+        records = [
+            r for r in records
+            if r.get("url")
+            and "Ric=HOME" not in r["url"]
+            and "Ric=Help" not in r["url"]
+            and "Ric=Menu" not in r["url"]
+        ]
 
         self.logger(
             f"  Documenti {ric}/{anno}: trovati {len(records)} elementi."
         )
 
-        # Debug: salva HTML per analisi (sempre, per capire la struttura)
-        debug_path = f"/tmp/cassetto_debug_{ric}_{anno}.html"
-        with open(debug_path, "w", encoding="utf-8") as f:
-            f.write(html_text)
-        self.logger(f"  HTML salvato per debug: {debug_path}")
-
-        # Filtra link spuri (es. Ric=HOME, Ric=Help, link di navigazione)
-        if records:
-            records = [
-                r for r in records
-                if r.get("url") and "Ric=HOME" not in r["url"]
-                and "Ric=Help" not in r["url"]
-                and "Ric=Menu" not in r["url"]
-            ]
-            if not records:
-                self.logger(
-                    f"  Tutti i link filtrati come navigazione. "
-                    f"Nessun documento reale trovato."
-                )
+        if os.environ.get("FEC_DEBUG_HTML") == "1":
+            debug_path = os.path.join(
+                os.environ.get("TMPDIR", "/tmp"), f"cassetto_{ric}_{anno}.html"
+            )
+            try:
+                with open(debug_path, "w", encoding="utf-8") as f:
+                    f.write(html_text)
+                self.logger(f"  HTML salvato in {debug_path}")
+            except OSError:
+                pass
 
         return records
 

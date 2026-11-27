@@ -382,13 +382,13 @@ def fetch_all_deleghe(
 #           (2+ per evitare di fermarsi sul profilo dell'intermediario)
 #   priority: più alto = testato prima (100 max)
 #
-# Endpoint REALI scoperti da reverse engineering di RecuFatture.exe.
+# Endpoint reali del portale deleghe.
 
 EndpointDef = Dict[str, Any]
 
 CANDIDATE_ENDPOINTS: List[EndpointDef] = [
     # ═══════════════════════════════════════════════════════════════════════════
-    # apptel.agenziaentrate.gov.it — ENDPOINT REALI (RecuFatture)
+    # apptel.agenziaentrate.gov.it — endpoint del portale deleghe
     # ═══════════════════════════════════════════════════════════════════════════
 
     # deleganti: lista di chi ha delegato l'utente (il più promettente)

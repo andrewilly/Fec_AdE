@@ -21,7 +21,6 @@ import shutil
 from datetime import datetime
 from typing import Callable, Dict, List, Optional, Tuple
 from app.engine import FEScraperEngine, unix_ms
-from app.output_manager import OutputManager
 from app import corrispettivi_engine
 from app import transfrontaliere_engine
 
@@ -359,6 +358,8 @@ def run_pipeline(
         }
 
         # ── Output manager ────────────────────────────────────────────────
+        from app.output_manager import OutputManager
+
         output = OutputManager(cfg.piva, logger_func, anno=cfg.anno, db_enabled=cfg.db_enabled)
 
         # ── Token B2B ──────────────────────────────────────────────────────

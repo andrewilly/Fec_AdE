@@ -17,7 +17,6 @@ from datetime import datetime as _datetime
 from typing import Dict
 
 from app.config import config, HOME_CONFIG_FILE
-from app.database import configure_database
 from app.engine import FEScraperEngine
 from app.log_config import (
     get_logger,
@@ -65,7 +64,9 @@ def main():
     # Logging
     log_path = get_log_file_path(env_file or ".env")
     set_active_log_file(log_path)
-    configure_database(env_file)
+    if cfg.get("DB") == "1":
+        from app.database import configure_database
+        configure_database(env_file)
 
     # Login
     _log.info("Login per %s...", cfg["CF"])

@@ -87,7 +87,7 @@ class TestOutputManager:
         """Con db_enabled=False, _handle_db_hook non fa nulla."""
         om = OutputManager("01234567890", print, anno=2025, db_enabled=False)
 
-        with patch("app.output_manager.process_xml_file") as mock_process:
+        with patch("app.processor.process_xml_file") as mock_process:
             om._handle_db_hook("test.xml")
             mock_process.assert_not_called()
 
@@ -95,7 +95,7 @@ class TestOutputManager:
         """Con db_enabled=True, _handle_db_hook chiama process_xml_file."""
         om = OutputManager("01234567890", print, anno=2025, db_enabled=True)
 
-        with patch("app.output_manager.process_xml_file", return_value="ADDED") as mock_process:
+        with patch("app.processor.process_xml_file", return_value="ADDED") as mock_process:
             om._handle_db_hook("test.xml")
             mock_process.assert_called_once()
             assert om.db_stats["ADDED"] == 1
@@ -104,7 +104,7 @@ class TestOutputManager:
         """Status non riconosciuto non incrementa contatori."""
         om = OutputManager("01234567890", print, anno=2025, db_enabled=True)
 
-        with patch("app.output_manager.process_xml_file", return_value="UNKNOWN"):
+        with patch("app.processor.process_xml_file", return_value="UNKNOWN"):
             om._handle_db_hook("test.xml")
             assert om.db_stats == {"ADDED": 0, "SKIPPED": 0, "ERROR": 0}
 

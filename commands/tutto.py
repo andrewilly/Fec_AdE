@@ -16,7 +16,6 @@ from typing import Any, Dict, List, Optional
 
 from app.log_config import get_logger
 from app.engine import FEScraperEngine
-from app.runner import run_pipeline, PipelineConfig
 
 _log = get_logger("cmd.tutto")
 
@@ -81,6 +80,8 @@ def _scarica_per_cliente(
     anno: int,
 ) -> int:
     """Scarica TUTTO per un singolo cliente/anno."""
+    from app.runner import run_pipeline, PipelineConfig
+
     data_dal = f"01/01/{anno}"
     data_al = f"31/12/{anno}"
 

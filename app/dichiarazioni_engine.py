@@ -1,7 +1,7 @@
 """
 Download delle dichiarazioni dei redditi dal Cassetto Fiscale.
 
-IMPLEMENTAZIONE REALE basata su reverse engineering di RecuFatture.exe.
+Implementazione basata sugli endpoint del Cassetto Fiscale.
 
 Utilizza il Cassetto Fiscale (cassetto.agenziaentrate.gov.it) per accedere
 a dichiarazioni dei redditi, Modello 730, 770, IVA, IRAP, Unico, etc.

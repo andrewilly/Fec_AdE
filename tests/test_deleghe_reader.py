@@ -159,8 +159,10 @@ class TestLoadDelegheFromCsv:
 class TestRagioniSociali:
     """Test per gestione mappa ragioni sociali."""
 
-    def test_carica_mappa_non_existent(self):
+    def test_carica_mappa_non_existent(self, monkeypatch, tmp_path):
         """File non esistente → dict vuoto."""
+        import app.deleghe_reader as dr
+        monkeypatch.setattr(dr, "RAGIONI_SOCIALI_FILE", str(tmp_path / "assente.json"))
         result = _carica_mappa_ragioni_sociali()
         assert result == {}
 
