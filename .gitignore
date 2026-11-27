@@ -40,6 +40,12 @@ ragioni_sociali.json
 debug_login_error.html
 download_failures_*.json
 
+# === STRUMENTI LOCALI (fuori dal repository) ===
+build.ps1
+build.sh
+check_dichiarazioni.py
+scan_ragioni_sociali.py
+
 # === DIRECTORY ESTERNE / ARTEFATTI LOCALI ===
 Modelli/
 _libs/
