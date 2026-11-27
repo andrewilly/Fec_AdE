@@ -33,14 +33,12 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt pyinstaller
 
-      - name: Build menu.exe
+      - name: Build standalone (onefile)
         shell: pwsh
         run: |
-          $pyi = @(
-            '--onedir',
+          $common = @(
             '--noconfirm',
             '--clean',
-            '--name', 'menu',
             '--add-data', 'app;app',
             '--collect-submodules', 'app',
             '--collect-submodules', 'commands',
@@ -51,17 +49,17 @@ jobs:
             '--hidden-import', 'sqlalchemy',
             '--hidden-import', 'openpyxl'
           )
-          pyinstaller @pyi menu.py
-          if ($LASTEXITCODE -ne 0) { throw "Build di menu.exe fallita" }
+          foreach ($script in @('menu', 'cli')) {
+            pyinstaller @common --onefile --name $script --workpath "build\onefile-$script" $script.py
+            if ($LASTEXITCODE -ne 0) { throw "Build onefile di $script fallita" }
+          }
 
-      - name: Build cli.exe
+      - name: Build cartella (onedir)
         shell: pwsh
         run: |
-          $pyi = @(
-            '--onedir',
+          $common = @(
             '--noconfirm',
             '--clean',
-            '--name', 'cli',
             '--add-data', 'app;app',
             '--collect-submodules', 'app',
             '--collect-submodules', 'commands',
@@ -72,51 +70,60 @@ jobs:
             '--hidden-import', 'sqlalchemy',
             '--hidden-import', 'openpyxl'
           )
-          pyinstaller @pyi cli.py
-          if ($LASTEXITCODE -ne 0) { throw "Build di cli.exe fallita" }
+          foreach ($script in @('menu', 'cli')) {
+            pyinstaller @common --onedir --name $script --workpath "build\onedir-$script" $script.py
+            if ($LASTEXITCODE -ne 0) { throw "Build onedir di $script fallita" }
+          }
 
       - name: Verifica gli eseguibili
         shell: pwsh
         run: |
-          if (-not (Test-Path 'dist\menu\menu.exe')) { throw 'menu.exe mancante' }
-          if (-not (Test-Path 'dist\cli\cli.exe')) { throw 'cli.exe mancante' }
+          foreach ($f in @('dist\menu.exe', 'dist\cli.exe', 'dist\menu\menu.exe', 'dist\cli\cli.exe')) {
+            if (-not (Test-Path $f)) { throw "$f mancante" }
+          }
+          & .\dist\cli.exe --help
+          if ($LASTEXITCODE -ne 0) { throw 'cli.exe (onefile) --help terminato con errore' }
           & .\dist\cli\cli.exe --help
-          if ($LASTEXITCODE -ne 0) { throw 'cli.exe --help terminato con errore' }
+          if ($LASTEXITCODE -ne 0) { throw 'cli.exe (onedir) --help terminato con errore' }
+          Get-ChildItem dist\*.exe | Select-Object Name, @{n='MB';e={[math]::Round($_.Length/1MB,1)}}
 
-      - name: Crea gli archivi
+      - name: Prepara gli archivi
         shell: pwsh
         run: |
-          Compress-Archive -Path dist\menu\* -DestinationPath dist\Fec_AdE_menu_windows.zip -Force
-          Compress-Archive -Path dist\cli\* -DestinationPath dist\Fec_AdE_cli_windows.zip -Force
+          New-Item -ItemType Directory -Force -Path out | Out-Null
+          Copy-Item dist\menu.exe out\Fec_AdE_menu_standalone.exe
+          Copy-Item dist\cli.exe  out\Fec_AdE_cli_standalone.exe
+          Compress-Archive -Path dist\menu\* -DestinationPath out\Fec_AdE_menu_onedir.zip -Force
+          Compress-Archive -Path dist\cli\*  -DestinationPath out\Fec_AdE_cli_onedir.zip -Force
 
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
         with:
           name: fec-ade-windows-${{ github.ref_name }}
-          path: |
-            dist/Fec_AdE_menu_windows.zip
-            dist/Fec_AdE_cli_windows.zip
+          path: out/*
           compression-level: 0
 
       - name: Create Release (on tag)
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          files: |
-            dist/Fec_AdE_menu_windows.zip
-            dist/Fec_AdE_cli_windows.zip
+          files: out/*
           name: Release ${{ github.ref_name }}
           body: |
             ## Fec_AdE ${{ github.ref_name }}
 
-            ### Windows — eseguibili standalone
+            ### Windows
 
-            - `Fec_AdE_menu_windows.zip` — menu interattivo (`menu.exe`)
-            - `Fec_AdE_cli_windows.zip` — CLI diretta (`cli.exe`)
+            **Eseguibile singolo** (nessuna cartella, si avvia più lentamente perché si scompatta a ogni avvio):
+            - `Fec_AdE_menu_standalone.exe` — menu interattivo
+            - `Fec_AdE_cli_standalone.exe` — CLI
+
+            **Cartella `_internal`** (avvio immediato, da tenere scompattata):
+            - `Fec_AdE_menu_onedir.zip`
+            - `Fec_AdE_cli_onedir.zip`
 
             ### Note
-            - Python **non** richiesto: gli archivi sono autonomi
-            - Scompatta l'archivio e avvia l'eseguibile
+            - Python **non** richiesto in entrambe le varianti
             - Crea `%USERPROFILE%\.fec_ade\config.env` con le tue credenziali
             - Il Cassetto Fiscale funziona via HTTP, senza browser
           draft: false
