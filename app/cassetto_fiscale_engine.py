@@ -832,12 +832,20 @@ class CassettoFiscaleEngine:
         # I documenti del Cassetto sono raggiungibili tramite link di stampa
         records = self.parse_stampa_links(html_text)
 
-        if not records:
-            # Alcune sezioni richiedono due passaggi: lista → dettaglio → stampa
-            dettagli = self.parse_dettaglio_links(html_text)
+        # Alcune righe non hanno il link di stampa diretto e passano dalla
+        # pagina di dettaglio. Vanno elaborate sempre: gli indici già coperti
+        # da un link diretto vengono saltati per non duplicare.
+        dettagli = self.parse_dettaglio_links(html_text)
+        if dettagli:
+            indici_coperti = {
+                r.get("indice") for r in records if r.get("indice")
+            }
             for voce in dettagli:
-                if len(records) >= 100:
+                if len(records) >= 200:
                     break
+                indice_voce = voce.get("indice") or ""
+                if indice_voce and indice_voce in indici_coperti:
+                    continue
                 try:
                     risposta = self.session.get(
                         voce["url"],
@@ -858,6 +866,8 @@ class CassettoFiscaleEngine:
                     documento["protocollo"] = documento.get("protocollo") or voce.get("protocollo", "")
                     documento["descrizione"] = voce.get("descrizione") or documento.get("descrizione", "")
                     records.append(documento)
+                    if indice_voce:
+                        indici_coperti.add(indice_voce)
                     continue
 
                 # Nessun link diretto: il PDF è prodotto da un form POST

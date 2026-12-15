@@ -410,3 +410,32 @@ class TestRiaperturaDopoCambioCliente:
         riaperture = [u for u in richieste if u.endswith("/cassfisc-web")]
         # una in init_session, una dopo il cambio cliente
         assert len(riaperture) >= 2, richieste
+
+
+class TestUnioneLinkDettaglio:
+    """Link diretti e link di dettaglio vanno uniti, senza duplicati."""
+
+    def test_link_diretto_piu_dettagli(self, monkeypatch):
+        html_lista = (
+            '<table><tbody>'
+            '<tr><td><a href="/cassfisc-web/CassettoFiscaleServlet?Ric=DetF24&Anno=2015&indice=0&stampa=Q">pdf</a></td></tr>'
+            '<tr><td><a href="/cassfisc-web/CassettoFiscaleServlet?Ric=DetF24&Anno=2015&indice=1">d</a></td></tr>'
+            '<tr><td><a href="/cassfisc-web/CassettoFiscaleServlet?Ric=DetF24&Anno=2015&indice=2">d</a></td></tr>'
+            '</tbody></table>'
+        )
+        dettaglio = (
+            '<span class="hrefStampa">'
+            '/cassfisc-web/CassettoFiscaleServlet?Ric=DetF24&Anno=2015&indice=1&stampa=P'
+            '</span>'
+        )
+
+        engine = CassettoFiscaleEngine(MagicMock(), print)
+        engine._initialized = True
+        monkeypatch.setattr(engine, "navigate_servlet", lambda *a, **k: (200, html_lista))
+        risposta = MagicMock()
+        risposta.status_code = 200
+        risposta.text = dettaglio
+        engine.session.get.return_value = risposta
+
+        records = engine.fetch_document_list("DetF24", 2015)
+        assert len(records) == 3, records
