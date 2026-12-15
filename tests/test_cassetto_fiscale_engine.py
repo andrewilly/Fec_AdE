@@ -464,3 +464,76 @@ class TestVerificaDelega:
         with pytest.raises(CassettoFiscaleError, match="delega"):
             engine.cambia_cliente("06337620659")
         assert engine._current_piva != "06337620659"
+
+
+class _FakeSession:
+    """Sessione finta che risponde in base al frammento di URL."""
+
+    def __init__(self, regole):
+        self.regole = regole
+
+    def _answer(self, url):
+        for frammento, stato, payload, headers in self.regole:
+            if frammento in url:
+                r = MagicMock()
+                r.status_code = stato
+                r.headers = headers or {}
+                r.text = "{}" if payload is not None else ""
+                if payload is not None:
+                    r.json.return_value = payload
+                return r
+        r = MagicMock()
+        r.status_code = 404
+        r.headers = {}
+        r.text = ""
+        return r
+
+    def get(self, url, **kwargs):
+        return self._answer(url)
+
+    def post(self, url, **kwargs):
+        return self._answer(url)
+
+    def request(self, method, url, **kwargs):
+        return self._answer(url)
+
+
+class TestCambioUtenzaPortale:
+    """Per le deleghe Incaricato si passa dal cambio utenza del portale."""
+
+    @staticmethod
+    def _regole():
+        return [
+            ("CassHomeWeb", 200, None, {}),
+            ("initLight", 200, None, {"x-appl": "APPL1"}),
+            ("initCassetto", 200, None, {}),
+            ("cassfisc-web", 200, None, {}),
+            ("cambiaCliente", 200, {"verifica": False, "messaggio": "La delega non è presente"}, {}),
+            ("listaIncarichi", 200, {
+                "listaIncarichi": [
+                    {"codicefiscale": "06337620659", "chiave": "06337620659",
+                     "autorizationId": "ABC", "sede": "FOL"},
+                ],
+            }, {}),
+            ("cambiautenza", 409, None, {}),
+        ]
+
+    def test_fallback_portale_impersona_il_cliente(self):
+        sessione = _FakeSession(self._regole())
+        engine = CassettoFiscaleEngine(sessione, print)
+        engine.init_session()
+
+        esito = engine.cambia_cliente("06337620659")
+
+        assert esito.get("metodo") == "portale"
+        assert engine._current_piva == "06337620659"
+
+    def test_incarico_assente_solleva_errore(self):
+        regole = [r for r in self._regole() if r[0] != "listaIncarichi"]
+        regole.append(("listaIncarichi", 200, {"listaIncarichi": []}, {}))
+        sessione = _FakeSession(regole)
+        engine = CassettoFiscaleEngine(sessione, print)
+        engine.init_session()
+
+        with pytest.raises(CassettoFiscaleError, match="Cambio cliente non riuscito"):
+            engine.cambia_cliente("06337620659")

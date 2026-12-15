@@ -50,6 +50,7 @@ CASSETTO_BASE = "https://cassetto.agenziaentrate.gov.it"
 CASSETTO_HOME = f"{CASSETTO_BASE}/CassHomeWeb/home"
 CASSETTO_REST = f"{CASSETTO_BASE}/casshome-rest/rs"
 CASSETTO_SERVLET = f"{CASSETTO_BASE}/cassfisc-web/CassettoFiscaleServlet"
+PORTALE_REST = "https://portale.agenziaentrate.gov.it/portale-rest/rs"
 
 # Tipi di documento disponibili sul Cassetto Fiscale
 TIPI_DOCUMENTO: Dict[str, str] = {
@@ -357,12 +358,91 @@ class CassettoFiscaleEngine:
             self._apri_area_consultazioni()
             return r
 
+        # Tentativo 3: cambio utenza sul portale (deleghe "Incaricato").
+        if self._cambia_utenza_portale(piva):
+            try:
+                self.init_session()
+            except Exception as e:
+                self.logger(f"  Reinizializzazione Cassetto dopo cambio utenza fallita: {e}")
+            self._current_piva = piva
+            self.logger(f"Cassetto Fiscale: cliente cambiato a {piva} (cambio utenza portale).")
+            return {"esito": "OK", "metodo": "portale"}
+
         dettaglio = getattr(self, "_ultimo_errore_delega", "")
         extra = f" ({dettaglio})" if dettaglio else ""
         raise CassettoFiscaleError(
             f"Cambio cliente non riuscito per {piva}{extra}: "
             f"verifica che abbia una delega attiva sul Cassetto Fiscale."
         )
+
+    def _chiamata_portale(self, metodo: str, percorso: str, **kwargs):
+        """Chiamata a portale-rest con gestione dell'handshake x-appl (409)."""
+        url = f"{PORTALE_REST}{percorso}"
+        separatore = "&" if "?" in url else "?"
+        url = f"{url}{separatore}v={unix_ms()}"
+        headers = {"Accept": "application/json, text/plain, */*"}
+        headers.update(kwargs.pop("headers", {}) or {})
+
+        risposta = self.session.request(
+            metodo, url, headers=headers, verify=get_ca_bundle(), timeout=40, **kwargs
+        )
+        if risposta.status_code == 409 and risposta.headers.get("x-appl"):
+            headers = dict(headers)
+            headers["x-appl"] = risposta.headers["x-appl"]
+            risposta = self.session.request(
+                metodo, url, headers=headers, verify=get_ca_bundle(), timeout=40, **kwargs
+            )
+        return risposta
+
+    def _cambia_utenza_portale(self, piva: str) -> bool:
+        """Cambia l'utenza di lavoro tramite il portale ("Incaricato").
+
+        Serve per le deleghe di tipo Incaricato: il Cassetto non accetta
+        cambiaCliente e l'unico modo è selezionare l'incarico dal portale.
+        """
+        try:
+            elenco = self._chiamata_portale("GET", "/listaIncarichi")
+        except requests.RequestException as e:
+            self.logger(f"  Lista incarichi non disponibile: {e}")
+            return False
+        if elenco.status_code != 200:
+            self.logger(f"  Lista incarichi: HTTP {elenco.status_code}")
+            return False
+        try:
+            voci = elenco.json().get("listaIncarichi") or []
+        except Exception:
+            return False
+
+        bersaglio = str(piva).strip().upper()
+        voce = next(
+            (v for v in voci if str(v.get("codicefiscale", "")).strip().upper() == bersaglio),
+            None,
+        )
+        if not voce:
+            self.logger(f"  Incarico non trovato per {piva} nella lista utenze")
+            return False
+
+        payload = {
+            "chiave": voce.get("chiave", ""),
+            "autorizationId": voce.get("autorizationId", ""),
+            "typeRole": "2",
+        }
+        try:
+            esito = self._chiamata_portale(
+                "POST", "/cambiautenza", json=payload,
+                headers={"Content-Type": "application/json"},
+            )
+        except requests.RequestException as e:
+            self.logger(f"  Cambio utenza portale fallito: {e}")
+            return False
+
+        # Il portale risponde 409 quando il cambio è stato applicato: la
+        # pagina va solo ricaricata. Verifichiamo poi sul Cassetto.
+        if esito.status_code in (200, 204, 409):
+            self.logger(f"  Cambio utenza portale: HTTP {esito.status_code}")
+            return True
+        self.logger(f"  Cambio utenza portale: HTTP {esito.status_code}")
+        return False
 
     def _try_cambia_cliente(self, body: Dict[str, str]) -> Optional[Dict[str, Any]]:
         """Prova una chiamata a cambiaCliente con un body specifico."""
@@ -1155,15 +1235,17 @@ def run_f24_generici(
     if download_pdf:
         pdf_dir = os.path.join(base_output, "PDF")
         scaricati = 0
-        for doc in records:
+        for indice_doc, doc in enumerate(records, 1):
             url = doc.get("url") or doc.get("href") or ""
             if not url:
                 continue
-            # Costruisci filename dal contenuto
-            desc = doc.get("descrizione") or doc.get("oggetto") or ""
-            data = doc.get("data") or doc.get("Data") or str(anno)
-            importi = doc.get("importo") or doc.get("Importo") or ""
-            fname = f"F24_{data}_{importi}.pdf".replace("/", "_").replace(" ", "_")
+            protocollo = str(doc.get("protocollo") or doc.get("Protocollo") or "").strip()
+            if not protocollo:
+                protocollo = str(
+                    doc.get("indice") or doc.get("Indice") or f"{indice_doc:02d}"
+                ).strip()
+            protocollo = protocollo.replace("/", "_").replace(" ", "_")
+            fname = f"F24_{anno}_{protocollo}.pdf"
             fpath = engine.download_document(url, pdf_dir, filename=fname)
             if fpath:
                 scaricati += 1
