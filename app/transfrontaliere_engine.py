@@ -28,10 +28,7 @@ def fetch(
     for d_dal, d_al in chunks:
         dal_c = d_dal.replace("/", "")
         al_c = d_al.replace("/", "")
-        url = (
-            f"{BASE}/{category.lower()}/dal/{dal_c}/al/{al_c}"
-            f"/stato/{stato}?v={unix_ms()}"
-        )
+        url = f"{BASE}/{category.lower()}/dal/{dal_c}/al/{al_c}?v={unix_ms()}"
 
         try:
             r = session.get(url, headers=headers_cons, verify=get_ca_bundle())

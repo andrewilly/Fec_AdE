@@ -248,3 +248,66 @@ def test_engine_smoke():
     chunks = get_date_chunks("01/01/2025", "31/03/2025")
     assert len(chunks) == 1
     print(f"Engine smoke test OK — unix_ms={ts[:10]}..., chunks={len(chunks)}")
+
+
+class TestFetchInvoicesUrl:
+    """Verifica gli URL usati per l'elenco fatture."""
+
+    @staticmethod
+    def _engine(url_catturato):
+        from unittest.mock import MagicMock
+        from app.engine import FEScraperEngine
+
+        session = MagicMock()
+
+        def _get(url, **kwargs):
+            url_catturato.append(url)
+            resp = MagicMock()
+            resp.status_code = 200
+            resp.json.return_value = {"fatture": []}
+            return resp
+
+        session.get.side_effect = _get
+        eng = FEScraperEngine(lambda *a, **k: None)
+        eng.session = session
+        eng.headers_cons = {}
+        return eng
+
+    @pytest.mark.parametrize("category,atteso", [
+        ("RICEVUTE", "/fe/ricevute/dal/"),
+        ("EMESSE", "/fe/emesse/dal/"),
+        ("MC", "/fe/mc/dal/"),
+    ])
+    def test_url_per_categoria(self, category, atteso):
+        url = []
+        eng = self._engine(url)
+        eng.fetch_invoices("01/01/2025", "31/01/2025", category)
+        assert any(atteso in u for u in url), url
+
+    def test_ricevute_cercate_per_data_emissione(self):
+        url = []
+        eng = self._engine(url)
+        eng.fetch_invoices("01/01/2025", "31/01/2025", "RICEVUTE")
+        assert any("/ricerca/emissione" in u for u in url), url
+
+
+class TestTransfrontaliereUrl:
+    """L'elenco transfrontaliere non deve filtrare per stato."""
+
+    def test_senza_parametro_stato(self):
+        from unittest.mock import MagicMock
+        from app import transfrontaliere_engine
+
+        session = MagicMock()
+        resp = MagicMock()
+        resp.status_code = 200
+        resp.json.return_value = {"fatture": []}
+        session.get.return_value = resp
+
+        transfrontaliere_engine.fetch(
+            session, {}, "01/01/2025", "31/01/2025", "RICEVUTE",
+            logger=lambda *a, **k: None,
+        )
+        url = session.get.call_args[0][0]
+        assert "/ft/ricevute/dal/" in url
+        assert "/stato/" not in url

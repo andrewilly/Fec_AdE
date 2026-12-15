@@ -78,6 +78,16 @@ automatici), CA (carburanti), MC e RC (ricevute commerciali). Il periodo
 richiesto viene suddiviso automaticamente in finestre di 90 giorni, il
 limite accettato dal portale.
 
+## Fatture elettroniche
+
+Vengono scaricate cinque categorie:
+
+- fatture ricevute (ricerca per data documento)
+- fatture emesse
+- fatture messe a disposizione (`/fe/mc`)
+- fatture transfrontaliere ricevute
+- fatture transfrontaliere emesse
+
 ## Cassetto Fiscale
 
 Il Cassetto Fiscale viene interrogato via HTTP, **senza browser**: nessuna

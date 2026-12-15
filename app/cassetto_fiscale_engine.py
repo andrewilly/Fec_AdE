@@ -297,6 +297,23 @@ class CassettoFiscaleEngine:
 
     # ── Cambio cliente (per intermediari) ──────────────────────────────────────
 
+    def _apri_area_consultazioni(self) -> None:
+        """Apre /cassfisc-web: senza questo passaggio la servlet risponde
+        con la sola cornice di navigazione."""
+        try:
+            r = self.session.get(
+                f"{CASSETTO_BASE}/cassfisc-web",
+                headers={
+                    "Accept": "text/html,application/xhtml+xml,*/*;q=0.8",
+                    "Referer": CASSETTO_HOME,
+                },
+                verify=get_ca_bundle(),
+                timeout=30,
+            )
+            self.logger(f"  Cassfisc-web: HTTP {r.status_code}")
+        except requests.RequestException as e:
+            self.logger(f"  Cassfisc-web non raggiungibile: {e}")
+
     def cambia_cliente(self, piva: str) -> Dict[str, Any]:
         """
         Cambia il cliente attivo sul Cassetto Fiscale (per intermediari).
@@ -328,6 +345,7 @@ class CassettoFiscaleEngine:
         if r is not None:
             self._current_piva = piva
             self.logger(f"Cassetto Fiscale: cliente cambiato a {piva}.")
+            self._apri_area_consultazioni()
             return r
 
         # Tentativo 2: con pIva (per soggetti con partita IVA)
@@ -336,6 +354,7 @@ class CassettoFiscaleEngine:
         if r is not None:
             self._current_piva = piva
             self.logger(f"Cassetto Fiscale: cliente cambiato a {piva} (pIva).")
+            self._apri_area_consultazioni()
             return r
 
         raise CassettoFiscaleError(
@@ -691,7 +710,9 @@ class CassettoFiscaleEngine:
             href = (a.get("href") or "").strip()
             if "CassettoFiscaleServlet" not in href or "stampa=" in href.lower():
                 continue
-            if "Protocollo=" not in href:
+            # Ammessi i link con Protocollo (es. CU) e quelli con indice
+            # (es. dettaglio F24 aperto dai versamenti).
+            if "Protocollo=" not in href and "indice=" not in href:
                 continue
             url = urljoin(CASSETTO_BASE, href) if href.startswith("/") else href
             if url in visti:

@@ -295,9 +295,16 @@ class FEScraperEngine:
             al_c = d_al.replace("/", "")
 
             if category == "RICEVUTE":
+                # Ricerca per data documento: trova anche le fatture ricevute
+                # fuori dal periodo di ricezione.
                 url = (
                     "https://ivaservizi.agenziaentrate.gov.it/cons/cons-services/rs/fe/"
-                    f"ricevute/dal/{dal_c}/al/{al_c}/ricerca/ricezione?v={unix_ms()}"
+                    f"ricevute/dal/{dal_c}/al/{al_c}/ricerca/emissione?v={unix_ms()}"
+                )
+            elif category == "MC":
+                url = (
+                    "https://ivaservizi.agenziaentrate.gov.it/cons/cons-services/rs/fe/"
+                    f"mc/dal/{dal_c}/al/{al_c}?v={unix_ms()}"
                 )
             else:
                 url = (

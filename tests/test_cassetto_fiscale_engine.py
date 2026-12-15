@@ -78,7 +78,8 @@ class TestCassettoFiscaleEngineInit:
         """initLight fornisce x-appl, initCassetto è una GET con X-Appl."""
         mock_session = MagicMock()
         home, light, init, entry = self._risposte_init()
-        mock_session.get.side_effect = [home, light, init, entry]
+        # dopo il cambio cliente si riapre /cassfisc-web: un extra
+        mock_session.get.side_effect = [home, light, init, entry, entry, entry]
 
         engine = CassettoFiscaleEngine(mock_session, print)
         result = engine.init_session()
@@ -140,7 +141,9 @@ class TestCambiaCliente:
         init.json.return_value = {"esito": "OK"}
         entry = MagicMock(); entry.status_code = 200
         entry.text = "<html></html>"
-        mock_session.get.side_effect = [home, light, init, entry]
+        # home, initLight, initCassetto, /cassfisc-web e la riapertura
+        # dopo il cambio cliente
+        mock_session.get.side_effect = [home, light, init, entry, entry, entry]
         mock_session.post.side_effect = post_side_effect
         engine = CassettoFiscaleEngine(mock_session, print)
         engine.init_session()
@@ -351,3 +354,59 @@ def test_cassetto_fiscale_smoke():
     assert TIPO_TO_RIC["redditi"] == "RED"
     assert TIPO_TO_RIC["f24 generici"] == "F24"
     print("Cassetto Fiscale smoke test OK")
+
+
+class TestLinkDettaglio:
+    """parse_dettaglio_links deve accettare i link con indice (F24 pagati)."""
+
+    def test_link_detf24_con_indice(self):
+        html_doc = (
+            '<html><body>'
+            '<a href="/cassfisc-web/CassettoFiscaleServlet?Ric=DetF24&Anno=2026&indice=0&dataDal=&dataAl=">'
+            'dettaglio del versamento n.0</a>'
+            '</body></html>'
+        )
+        engine = CassettoFiscaleEngine(MagicMock(), print)
+        voci = engine.parse_dettaglio_links(html_doc)
+        assert len(voci) == 1
+        assert "indice=0" in voci[0]["url"]
+
+    def test_link_cuk_con_protocollo(self):
+        html_doc = (
+            '<html><body>'
+            '<a href="/cassfisc-web/CassettoFiscaleServlet?Ric=CUK&Anno=2025&Protocollo=T123">CU</a>'
+            '</body></html>'
+        )
+        engine = CassettoFiscaleEngine(MagicMock(), print)
+        assert len(engine.parse_dettaglio_links(html_doc)) == 1
+
+
+class TestRiaperturaDopoCambioCliente:
+    """Dopo cambia_cliente si riapre /cassfisc-web."""
+
+    def test_chiamata_di_riapertura(self):
+        richieste = []
+
+        def _get(url, **kwargs):
+            richieste.append(url)
+            resp = MagicMock()
+            resp.status_code = 200
+            resp.headers = {"x-appl": "A"}
+            resp.text = "<html></html>"
+            resp.json.return_value = {"esito": "OK"}
+            return resp
+
+        mock_session = MagicMock()
+        mock_session.get.side_effect = _get
+        ok = MagicMock()
+        ok.status_code = 200
+        ok.json.return_value = {"esito": "OK"}
+        mock_session.post.return_value = ok
+
+        engine = CassettoFiscaleEngine(mock_session, print)
+        engine.init_session()
+        engine.cambia_cliente("03740460104")
+
+        riaperture = [u for u in richieste if u.endswith("/cassfisc-web")]
+        # una in init_session, una dopo il cambio cliente
+        assert len(riaperture) >= 2, richieste

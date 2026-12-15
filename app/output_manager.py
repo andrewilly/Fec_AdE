@@ -10,6 +10,7 @@ from asn1crypto import cms
 CATEGORY_FOLDER_MAP: Dict[str, str] = {
     "RICEVUTE": "fatturericevute",
     "EMESSE": "fattureemesse",
+    "MC": "fatturemessedisposizione",
     "RICEVUTE_TRANSFRONTALIERE": "transfrontaliere_ricevute",
     "EMESSE_TRANSFRONTALIERE": "transfrontaliere_emesse",
 }

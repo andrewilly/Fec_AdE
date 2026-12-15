@@ -32,7 +32,7 @@ from app import corrispettivi_engine
 from app import transfrontaliere_engine
 
 # ─── Costanti ───────────────────────────────────────────────────────────────────
-CATEGORIES = ("RICEVUTE", "EMESSE", "RICEVUTE_TRANSFRONTALIERE", "EMESSE_TRANSFRONTALIERE")
+CATEGORIES = ("RICEVUTE", "EMESSE", "MC", "RICEVUTE_TRANSFRONTALIERE", "EMESSE_TRANSFRONTALIERE")
 JSON_DIR = os.path.join("output", "JSON_extr")
 
 
@@ -401,6 +401,11 @@ def run_pipeline(
             engine, output, cfg.data_dal, cfg.data_al, "EMESSE", run_ts, logger_func, JSON_DIR,
         )
 
+        # ── Download fatture MESSE A DISPOSIZIONE ───────────────────────────
+        stats_mc = _download_category(
+            engine, output, cfg.data_dal, cfg.data_al, "MC", run_ts, logger_func, JSON_DIR,
+        )
+
         # ── Transfrontaliere ───────────────────────────────────────────────
         stats_ric_tf: Dict[str, object] = {"found": 0, "downloaded": 0}
         stats_eme_tf: Dict[str, object] = {"found": 0, "downloaded": 0}
@@ -421,12 +426,14 @@ def run_pipeline(
         stats_by_category = {
             "RICEVUTE": stats_ric,
             "EMESSE": stats_eme,
+            "MC": stats_mc,
             "RICEVUTE_TRANSFRONTALIERE": stats_ric_tf,
             "EMESSE_TRANSFRONTALIERE": stats_eme_tf,
         }
         data_by_category = {
             "RICEVUTE": {"totaleFatture": stats_ric.get("found", 0), "fatture": []},
             "EMESSE": {"totaleFatture": stats_eme.get("found", 0), "fatture": []},
+            "MC": {"totaleFatture": stats_mc.get("found", 0), "fatture": []},
             "RICEVUTE_TRANSFRONTALIERE": data_ric_tf,
             "EMESSE_TRANSFRONTALIERE": data_eme_tf,
         }
