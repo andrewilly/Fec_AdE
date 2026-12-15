@@ -439,3 +439,28 @@ class TestUnioneLinkDettaglio:
 
         records = engine.fetch_document_list("DetF24", 2015)
         assert len(records) == 3, records
+
+
+class TestVerificaDelega:
+    """cambiaCliente risponde 200 anche senza delega: va trattato come errore."""
+
+    def test_verifica_false_solleva(self):
+        html_ok = MagicMock(); html_ok.status_code = 200
+        html_ok.headers = {"x-appl": "A"}; html_ok.text = "<html></html>"
+        html_ok.json.return_value = {"esito": "OK"}
+        mock_session = MagicMock()
+        mock_session.get.return_value = html_ok
+
+        rifiuto = MagicMock(); rifiuto.status_code = 200
+        rifiuto.json.return_value = {
+            "cf": "06337620659",
+            "verifica": False,
+            "messaggio": "La delega non è presente",
+        }
+        mock_session.post.return_value = rifiuto
+
+        engine = CassettoFiscaleEngine(mock_session, print)
+        engine.init_session()
+        with pytest.raises(CassettoFiscaleError, match="delega"):
+            engine.cambia_cliente("06337620659")
+        assert engine._current_piva != "06337620659"

@@ -357,8 +357,10 @@ class CassettoFiscaleEngine:
             self._apri_area_consultazioni()
             return r
 
+        dettaglio = getattr(self, "_ultimo_errore_delega", "")
+        extra = f" ({dettaglio})" if dettaglio else ""
         raise CassettoFiscaleError(
-            f"Cambio cliente non riuscito per {piva}: "
+            f"Cambio cliente non riuscito per {piva}{extra}: "
             f"verifica che abbia una delega attiva sul Cassetto Fiscale."
         )
 
@@ -383,7 +385,19 @@ class CassettoFiscaleEngine:
             return None
 
         if r.status_code in (200, 204):
-            return r.json() if r.status_code == 200 and r.text else {"esito": "OK"}
+            dati = r.json() if r.status_code == 200 and r.text else {"esito": "OK"}
+            # Il servizio risponde 200 anche quando la delega non esiste:
+            # in quel caso "verifica" è false e la sessione resta sul
+            # soggetto precedente. Va trattato come fallimento.
+            if isinstance(dati, dict) and dati.get("verifica") is False:
+                self._ultimo_errore_delega = str(
+                    dati.get("messaggio") or "delega non presente"
+                )
+                self.logger(
+                    f"  Cambio cliente rifiutato: {self._ultimo_errore_delega}"
+                )
+                return None
+            return dati
 
         if r.status_code == 409:
             try:
