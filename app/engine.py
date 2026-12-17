@@ -1,4 +1,4 @@
-import pytz
+import time
 import requests
 from datetime import datetime
 from typing import Dict, List, Tuple, Any, Optional
@@ -10,8 +10,8 @@ from app.engine_delega import DelegaDirettaEngine
 
 
 def unix_ms() -> str:
-    dt = datetime.now(tz=pytz.utc)
-    return str(int(dt.timestamp() * 1000))
+    """Timestamp UNIX in millisecondi."""
+    return str(int(time.time() * 1000))
 
 
 def add_months(sourcedate: datetime, months: int) -> datetime:
