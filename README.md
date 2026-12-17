@@ -13,6 +13,8 @@ Consente il download di fatture elettroniche, F24, corrispettivi,
 dichiarazioni dei redditi e documenti dal Cassetto Fiscale — tutto
 da terminale, senza browser.
 
+> **Versione 1.0.0** — Ideato da A.W. Rizzo — sviluppato tramite A.I.
+
 ---
 
 ## Requisiti

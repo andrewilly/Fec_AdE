@@ -88,8 +88,11 @@ def main():
     # ── Menu loop ──────────────────────────────────────────────────────────
     while True:
         try:
+            from app.version import __version__, CREDIT
+
             print("\n" + "=" * 60)
-            print("  FEC_ADE — Menu Principale")
+            print(f"  FEC_ADE v{__version__} — Menu Principale")
+            print(f"  {CREDIT}")
             print("=" * 60)
             print("  1. Download Fatture")
             print("  2. F24 Bolli (imposta di bollo)")

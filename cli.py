@@ -24,6 +24,11 @@ import sys
 from typing import Any
 
 
+def _version_string() -> str:
+    from app.version import __version__, CREDIT
+    return f"Fec_AdE {__version__} — {CREDIT}"
+
+
 def main():
     parser = argparse.ArgumentParser(
         prog="fec-ade",
@@ -47,6 +52,10 @@ Esempi:
     parser.add_argument("--env", dest="env_file", default=None,
                         help="Percorso file .env profilo (es. .env.cliente)")
     parser.add_argument("--debug", action="store_true", help="Modalità debug (log DEBUG)")
+    parser.add_argument(
+        "--version", action="version",
+        version=_version_string(),
+    )
 
     # Sottocomandi
     subparsers = parser.add_subparsers(dest="command", help="Comando disponibile")
