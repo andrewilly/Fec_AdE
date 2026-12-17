@@ -66,6 +66,9 @@ TIPI_DOCUMENTO: Dict[str, str] = {
     "ITR": "ITR",
     "REDD": "Redditi (dettaglio)",
     "VERS": "Versamenti",
+    "760": "Modello 760 (U60)",
+    "750": "Modello 750",
+    "RedQuadro": "Redditi - quadri",
 }
 
 # Mappa inversa: nome breve -> codice Ric

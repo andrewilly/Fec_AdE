@@ -74,6 +74,10 @@ Esempi:
     from commands import tutto
     tutto.add_args(subparsers)
 
+    # Documenti commerciali
+    from commands import documenti
+    documenti.add_args(subparsers)
+
     args = parser.parse_args()
 
     # Debug mode
@@ -98,6 +102,9 @@ Esempi:
         sys.exit(run(args))
     elif args.command == "tutto":
         from commands.tutto import run
+        sys.exit(run(args))
+    elif args.command == "documenti":
+        from commands.documenti import run
         sys.exit(run(args))
     else:
         parser.print_help()

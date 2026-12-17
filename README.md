@@ -88,6 +88,12 @@ Vengono scaricate cinque categorie:
 - fatture transfrontaliere ricevute
 - fatture transfrontaliere emesse
 
+## Documenti commerciali e corrispettivi DC
+
+- `python cli.py documenti --piva CF --dal 01/01/2025 --al 31/01/2025`
+  elenca i documenti commerciali (finestre automatiche di 30 giorni)
+- Lo scarico corrispettivi include anche il tipo **DC** (documenti commerciali)
+
 ## Cassetto Fiscale
 
 Il Cassetto Fiscale viene interrogato via HTTP, **senza browser**: nessuna

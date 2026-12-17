@@ -283,12 +283,24 @@ class FEScraperEngine:
         }
         self.logger("Token B2B ottenuti.")
 
-    def fetch_invoices(self, start_str: str, end_str: str, category: str) -> Dict[str, Any]:
+    def fetch_invoices(
+        self,
+        start_str: str,
+        end_str: str,
+        category: str,
+        filtro_controparte: str = "",
+    ) -> Dict[str, Any]:
         chunks = get_date_chunks(start_str, end_str)
         all_invoices = []
         seen_uids = set()
 
         self.logger(f"Ricerca {category}...")
+        filtro = ""
+        if str(filtro_controparte or "").strip():
+            filtro = (
+                "/tipoControparte/PARTITA_IVA/idControparte/"
+                f"{str(filtro_controparte).strip()}"
+            )
 
         for d_dal, d_al in chunks:
             dal_c = d_dal.replace("/", "")
@@ -299,17 +311,18 @@ class FEScraperEngine:
                 # fuori dal periodo di ricezione.
                 url = (
                     "https://ivaservizi.agenziaentrate.gov.it/cons/cons-services/rs/fe/"
-                    f"ricevute/dal/{dal_c}/al/{al_c}/ricerca/emissione?v={unix_ms()}"
+                    f"ricevute/dal/{dal_c}/al/{al_c}/ricerca/emissione"
+                    f"{filtro}?v={unix_ms()}"
                 )
             elif category == "MC":
                 url = (
                     "https://ivaservizi.agenziaentrate.gov.it/cons/cons-services/rs/fe/"
-                    f"mc/dal/{dal_c}/al/{al_c}?v={unix_ms()}"
+                    f"mc/dal/{dal_c}/al/{al_c}{filtro}?v={unix_ms()}"
                 )
             else:
                 url = (
                     "https://ivaservizi.agenziaentrate.gov.it/cons/cons-services/rs/fe/"
-                    f"emesse/dal/{dal_c}/al/{al_c}?v={unix_ms()}"
+                    f"emesse/dal/{dal_c}/al/{al_c}{filtro}?v={unix_ms()}"
                 )
 
             r = self.session.get(url, headers=self.headers_cons)

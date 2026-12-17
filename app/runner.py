@@ -59,6 +59,7 @@ class PipelineConfig:
         write: bool = True,
         corrispettivi: bool = False,
         transfrontaliere: bool = False,
+        filtro_controparte: str = "",
         profile_name: str = "default",
     ):
         self.cf = cf
@@ -74,6 +75,7 @@ class PipelineConfig:
         self.write = write
         self.corrispettivi = corrispettivi
         self.transfrontaliere = transfrontaliere
+        self.filtro_controparte = filtro_controparte
         self.profile_name = profile_name
 
     @property
@@ -107,6 +109,7 @@ class PipelineConfig:
             write=cfg.get("WRITE", "1") != "0",
             corrispettivi=cfg.get("CORRISPETTIVI", "0") == "1",
             transfrontaliere=cfg.get("TRANSFRONTALIERE", "0") == "1",
+            filtro_controparte=cfg.get("FILTRO_CONTROPARTE", ""),
             profile_name=overrides.get("profile_name") or cfg.get("PROFILE_NAME", "default"),
         )
 
@@ -393,17 +396,17 @@ def run_pipeline(
 
         # ── Download fatture RICEVUTE ──────────────────────────────────────
         stats_ric = _download_category(
-            engine, output, cfg.data_dal, cfg.data_al, "RICEVUTE", run_ts, logger_func, JSON_DIR,
+            engine, output, cfg.data_dal, cfg.data_al, "RICEVUTE", run_ts, logger_func, JSON_DIR, cfg.filtro_controparte,
         )
 
         # ── Download fatture EMESSE ─────────────────────────────────────────
         stats_eme = _download_category(
-            engine, output, cfg.data_dal, cfg.data_al, "EMESSE", run_ts, logger_func, JSON_DIR,
+            engine, output, cfg.data_dal, cfg.data_al, "EMESSE", run_ts, logger_func, JSON_DIR, cfg.filtro_controparte,
         )
 
         # ── Download fatture MESSE A DISPOSIZIONE ───────────────────────────
         stats_mc = _download_category(
-            engine, output, cfg.data_dal, cfg.data_al, "MC", run_ts, logger_func, JSON_DIR,
+            engine, output, cfg.data_dal, cfg.data_al, "MC", run_ts, logger_func, JSON_DIR, cfg.filtro_controparte,
         )
 
         # ── Transfrontaliere ───────────────────────────────────────────────
@@ -515,9 +518,10 @@ def _download_category(
     run_ts: str,
     logger_func: Callable[..., None],
     json_dir: str,
+    filtro_controparte: str = "",
 ) -> Dict[str, object]:
-    """Scarica una categoria di fatture (RICEVUTE/EMESSE)."""
-    data = engine.fetch_invoices(dal, al, category)
+    """Scarica una categoria di fatture (RICEVUTE/EMESSE/MC)."""
+    data = engine.fetch_invoices(dal, al, category, filtro_controparte=filtro_controparte)
     out_path = os.path.join(json_dir, f"fatture_{category.lower()}_{run_ts}.json")
     with open(out_path, "w", encoding="utf-8") as f:
         json.dump(data, f, ensure_ascii=False, indent=2)

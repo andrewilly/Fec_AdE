@@ -238,6 +238,7 @@ _DETTAGLIO_PATH = {
     "DA": "dettaglio/DA",
     "CA": "dettagliocarburanti/CA",
     "RC": "rc/dettaglio/",
+    "DC": "dc/dettaglio/",
 }
 
 
@@ -398,6 +399,72 @@ def _fetch_rc_elenco(
     return out
 
 
+def _fetch_dc_elenco(
+    session,
+    headers_cons: Dict[str, str],
+    dal_r: str,
+    al_r: str,
+    piva: str,
+    unix_ms_func: Callable[[], str],
+    logger,
+) -> List[Dict[str, Any]]:
+    """Elenco dei documenti commerciali (tipo DC).
+
+    Endpoint dedicato: /corrispettivi/dc/ricerca/dal/{d}/al/{a}/piva/{p}
+    """
+    base = "https://ivaservizi.agenziaentrate.gov.it/cons/cons-services/rs"
+    url = (
+        f"{base}/corrispettivi/dc/ricerca/dal/{dal_r}/al/{al_r}/piva/{piva}"
+        f"?v={unix_ms_func()}"
+    )
+    try:
+        r = session.get(url, headers=headers_cons, timeout=20, verify=get_ca_bundle())
+    except Exception as e:
+        logger(f"Corrispettivi [DC]: errore rete — {e}")
+        return []
+    if r.status_code != 200:
+        logger(f"Corrispettivi [DC]: HTTP {r.status_code}")
+        return []
+    try:
+        data = r.json()
+    except Exception:
+        logger("Corrispettivi [DC]: risposta non JSON")
+        return []
+    if not isinstance(data, dict):
+        return []
+    righe = None
+    for chiave in ("elenco", "corrispettivi", "elencoRisultati", "documenti"):
+        valore = data.get(chiave)
+        if isinstance(valore, list):
+            righe = valore
+            break
+    if not righe:
+        messaggio = ""
+        messaggi = data.get("messages") or []
+        if messaggi and isinstance(messaggi[0], dict):
+            messaggio = str(messaggi[0].get("message", ""))[:60]
+        logger(f"Corrispettivi [DC]: 0 record {messaggio}".rstrip())
+        return []
+
+    out: List[Dict[str, Any]] = []
+    for riga in righe:
+        if not isinstance(riga, dict):
+            continue
+        id_invio = riga.get("id") or riga.get("idInvio") or riga.get("idUnivoco")
+        if not id_invio:
+            continue
+        out.append({
+            "idInvio": id_invio,
+            "matricolaDispositivo": riga.get("matricolaDispositivo", ""),
+            "timeRilevazione": riga.get("dataEmissione") or riga.get("timeRilevazione", ""),
+            "importoParzialeTotale": riga.get("imponibileGiornata"),
+            "impostaTotale": riga.get("impostaGiornata") or riga.get("imposta"),
+            "tipoDispositivo": "DC",
+        })
+    logger(f"Corrispettivi [DC]: {len(out)} record trovati")
+    return out
+
+
 def fetch_elenco(
     session,
     headers_cons: Dict[str, str],
@@ -441,9 +508,11 @@ def fetch_elenco(
     all_raw: List[Dict[str, Any]] = []
     id_atipici: Dict[int, Dict[str, Any]] = {}
 
-    for tipo in list(TIPI_ELENCO) + ["RC"]:
+    for tipo in list(TIPI_ELENCO) + ["RC", "DC"]:
         if tipo == "RC":
             rows = _fetch_rc_elenco(session, headers_cons, dal_r, al_r, piva, unix_ms_func, logger)
+        elif tipo == "DC":
+            rows = _fetch_dc_elenco(session, headers_cons, dal_r, al_r, piva, unix_ms_func, logger)
         else:
             url = (
                 f"{base}/corrispettivi/sintesi/elenco"
@@ -465,7 +534,7 @@ def fetch_elenco(
                 continue
 
         if not rows:
-            if tipo != "RC":
+            if tipo not in ("RC", "DC"):
                 logger(f"Corrispettivi [{tipo}]: 0 record — documenti non trovati")
             continue
 
